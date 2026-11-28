@@ -1,0 +1,126 @@
+name: FoodLoop CI and ECR
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Validate application
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Build frontend and backend
+        run: npm run build
+
+      - name: Run backend tests
+        run: npm test
+
+      - name: Set up Docker Buildx for validation
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build backend image without publishing
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          context: .
+          file: backend/Dockerfile
+          platforms: linux/amd64
+          push: false
+
+      - name: Build production frontend image without publishing
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          context: .
+          file: frontend/Dockerfile.prod
+          platforms: linux/amd64
+          push: false
+
+  publish:
+    name: Build and publish images to ECR
+    needs: validate
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ap-south-1
+      AWS_ACCOUNT_ID: '247558788371'
+      ECR_REGISTRY: 247558788371.dkr.ecr.ap-south-1.amazonaws.com
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          allowed-account-ids: ${{ env.AWS_ACCOUNT_ID }}
+          role-session-name: FoodLoop-${{ github.run_id }}-${{ github.run_attempt }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to Amazon ECR
+        shell: bash
+        run: |
+          aws ecr get-login-password --region "$AWS_REGION" \
+            | docker login --username AWS --password-stdin "$ECR_REGISTRY"
+
+      - name: Check whether this commit is already published
+        id: image_tags
+        shell: bash
+        run: |
+          if aws ecr describe-images --repository-name foodloop-backend \
+            --image-ids "imageTag=$GITHUB_SHA" >/dev/null 2>&1; then
+            echo 'backend_exists=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'backend_exists=false' >> "$GITHUB_OUTPUT"
+          fi
+
+          if aws ecr describe-images --repository-name foodloop-frontend \
+            --image-ids "imageTag=$GITHUB_SHA" >/dev/null 2>&1; then
+            echo 'frontend_exists=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'frontend_exists=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push backend image
+        if: steps.image_tags.outputs.backend_exists != 'true'
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          context: .
+          file: backend/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.ECR_REGISTRY }}/foodloop-backend:${{ github.sha }}
+
+      - name: Build and push production frontend image
+        if: steps.image_tags.outputs.frontend_exists != 'true'
+        uses: docker/build-push-action@f9f3042f7e2789586610d6e8b85c8f03e5195baf # v7.2.0
+        with:
+          context: .
+          file: frontend/Dockerfile.prod
+          platforms: linux/amd64
+          push: true
+          tags: ${{ env.ECR_REGISTRY }}/foodloop-frontend:${{ github.sha }}

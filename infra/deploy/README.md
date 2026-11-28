@@ -18,6 +18,18 @@ Phase 9 has reached a partial deployment. The user reports the following milesto
 
 This browser observation confirms only that the dashboard route rendered. It does not verify API or database health, SSE event delivery, container health, PostgreSQL persistence, migrations, worker/SMTP operation, admin bootstrap, or donor/NGO/volunteer/admin workflows. SMTP was postponed; no production admin bootstrap or full integration testing is confirmed. The worker's health is not confirmed. Previously shared JWT, database, and encryption secrets must be rotated before secure production operation. Therefore Phase 9 remains partial and is not a hardened public production deployment.
 
+## Phase 9 Step 8 read-only verification (2026-11-29)
+
+These checks were run without applying Terraform or changing AWS resources or Terraform state:
+
+- A fresh Terraform plan using the existing local state and ignored `terraform.tfvars` reported **0 to add, 1 to change, 0 to destroy**. Terraform identifies the sole resource action as an in-place update to `aws_instance.foodloop`, with no replacement paths. The detailed human-readable plan did not show any changed EC2 attribute or an attribute-level before/after diff. It separately showed computed output changes for `ec2_public_dns` and `ec2_public_ip`; these do not explain why Terraform marks the EC2 resource for update. The resource update remains unexplained and must not be applied until its cause and impact are identified.
+- Read-only EC2 status checks reported the instance as `running`, with both the system and instance status checks `ok`.
+- An HTTP request to the production address returned **308** (redirect); an HTTPS request returned **200**. These responses confirm endpoint availability only, not application, API, database, authentication, or workflow health.
+- Docker container state was not verified. No existing SSH session was available for this check; the earlier SSH attempt reported a connection timeout. Do not infer container health from the HTTP response.
+- Temporary Terraform plan files were removed after inspection. The plan was not applied, and no Terraform state or AWS resource was changed.
+
+**Phase 9 remains incomplete.** The unexplained EC2 in-place plan action is a deployment blocker. Before any apply, inspect the provider-level detailed diff or refresh behavior until the exact EC2 attribute and operational impact are known. Host/container health, database and worker health, HTTPS domain/certificate behavior, and full role workflows also remain unverified. Do not describe the deployment as hardened or fully production-verified yet.
+
 ### Next verification and hardening sequence
 
 1. Confirm the current EC2 public address and configure a real DNS A record. Configure the domain-based `Caddyfile` and set `FOODLOOP_DOMAIN` and matching HTTPS `CORS_ORIGIN` in the private EC2 environment file. Rotate previously shared secrets before accepting real users. Never paste secret values into shell commands or documentation.

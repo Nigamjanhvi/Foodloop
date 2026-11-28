@@ -21,7 +21,7 @@ ECR: foodloop-backend  (immutable, scan on push, AES-256)
 
 Terraform describes one VPC (`10.20.0.0/16`), one public subnet in an available `ap-south-1` Availability Zone, an Internet Gateway, a public route table/default route, a security group, an EC2 IAM role and instance profile, two ECR repositories with lifecycle policies, and one EC2 instance. No NAT Gateway, RDS, load balancer, Elastic IP, EKS, or user data is created.
 
-The instance uses the current Amazon Linux 2023 x86_64 AMI from AWS's public SSM parameter, a configurable instance type (default `t3.small`), the existing `foodloop-key` EC2 key pair, an encrypted 30 GiB gp3 root disk by default, and required IMDSv2. Its IAM policy grants ECR authorization-token access plus image-pull actions restricted to the two FoodLoop repository ARNs. The EC2 role is not granted administrator access.
+The instance uses the explicitly configured Amazon Linux AMI ID (`ami_id`), a configurable instance type (default `t3.small`), the existing `foodloop-key` EC2 key pair, an encrypted 30 GiB gp3 root disk by default, and required IMDSv2. Pinning the AMI avoids instance replacement when AWS publishes a newer image. Update `ami_id` deliberately when planning an AMI upgrade. Its IAM policy grants ECR authorization-token access plus image-pull actions restricted to the two FoodLoop repository ARNs. The EC2 role is not granted administrator access.
 
 ## Prerequisites and AWS profile
 
@@ -70,6 +70,7 @@ Edit `infra/terraform/terraform.tfvars` and set `admin_cidr` to the value of `$a
 | `vpc_cidr` | `10.20.0.0/16` | VPC address range |
 | `public_subnet_cidr` | `10.20.1.0/24` | Public subnet range |
 | `instance_type` | `t3.small` | EC2 size; change only after checking regional availability/cost |
+| `ami_id` | required | Pinned EC2 AMI; change deliberately for an approved AMI upgrade |
 | `key_pair_name` | `foodloop-key` | Existing key-pair name; Terraform does not create a key |
 | `admin_cidr` | required | Current administrator IPv4 `/32` for SSH |
 | `root_volume_size` | `30` | Encrypted gp3 root disk size in GiB (8–16384) |

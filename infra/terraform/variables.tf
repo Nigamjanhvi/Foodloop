@@ -49,6 +49,16 @@ variable "instance_type" {
   default     = "t3.small"
 }
 
+variable "ami_id" {
+  description = "Amazon Linux AMI ID for the EC2 host; pin deliberately to avoid unplanned instance replacement."
+  type        = string
+
+  validation {
+    condition     = can(regex("^ami-[0-9a-f]{8,17}$", var.ami_id))
+    error_message = "ami_id must be a valid lowercase EC2 AMI identifier."
+  }
+}
+
 variable "key_pair_name" {
   description = "Name of the existing EC2 key pair. Terraform does not create or manage the key pair."
   type        = string
