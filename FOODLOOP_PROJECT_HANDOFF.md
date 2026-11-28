@@ -1,7 +1,7 @@
 ﻿# FoodLoop — Project Implementation and Operations Guide
 
 **Project:** FoodLoop community surplus food rescue platform  
-**Snapshot date:** 24 November 2026
+**Snapshot date:** 29 November 2026
 
 **Repository type:** TypeScript monorepo with React frontend, Express API, PostgreSQL database, and an optional independent email worker.
 
@@ -119,7 +119,7 @@ Foodloop/
 
 ### Phase status
 
-Phases 1–6 (application foundation, authentication, food donation and reservations, volunteer pickup/delivery verification, notifications and impact analytics, and local Docker Compose) are completed. Phase 7 (Terraform infrastructure) and Phase 8 (Ansible host configuration) are completed as described below. Phase 9 is partially deployed: the user reports that the frontend donor dashboard was opened through EC2 over temporary HTTP. Full production verification and hardening remain pending. Phases 10–12 remain pending.
+Phases 1–6 (application foundation, authentication, food donation and reservations, volunteer pickup/delivery verification, notifications and impact analytics, and local Docker Compose) are completed. Phase 7 (Terraform infrastructure) and Phase 8 (Ansible host configuration) are completed as described below. Phase 9 is deployed and responding on EC2, with user-supplied terminal evidence for healthy containers, database connectivity, backups, SSH, and HTTPS by Elastic IP. Production readiness is still incomplete: a real DNS name, SMTP verification, admin bootstrap, role workflows, secret rotation review, and further operational checks remain. Phases 10–12 remain pending.
 
 ### Phase 7 — Terraform AWS infrastructure
 
@@ -139,9 +139,9 @@ Phases 1–6 (application foundation, authentication, food donation and reservat
 - Local syntax checks for both playbooks and the inventory graph also passed from the WSL virtual environment. On the Windows-mounted WSL filesystem, validation explicitly selected `ANSIBLE_CONFIG` because Ansible otherwise ignores a config discovered in a world-writable mount.
 - Phase 8 configures the host only. It does not deploy FoodLoop containers, production secrets, or application data.
 
-### Phase 9 — FoodLoop production deployment on EC2 (partially deployed; verification pending)
+### Phase 9 — FoodLoop production deployment on EC2 (deployed; production follow-ups pending)
 
-**Preparation and an initial temporary HTTP deployment are reported complete. Full production verification and hardening are pending.** The root local `docker-compose.yml`, `frontend/Dockerfile`, and `backend/Dockerfile` remain unchanged. Deployment facts below are based on the user's supplied progress; this documentation update did not connect to AWS or independently inspect the EC2 host.
+**The production containers are running and the site has responded over HTTPS by Elastic IP.** The root local `docker-compose.yml`, `frontend/Dockerfile`, and `backend/Dockerfile` remain unchanged. Deployment facts below are based on the user's supplied terminal transcript; this documentation update did not connect to AWS or independently inspect the EC2 host. Treat AWS instance state and public reachability as time-sensitive and recheck before operating or presenting.
 
 Prepared files:
 
@@ -154,29 +154,35 @@ Prepared files:
 - `README.md` summarizes the partial deployment and remaining verification.
 - `.gitignore` allows the safe `.env.production.example` while ignoring real `.env.production` values.
 
-The production frontend uses same-origin `/api/v1`; Nginx is configured to proxy API and SSE traffic privately to Express. The repository Caddyfile is configured for HTTPS using `FOODLOOP_DOMAIN`, while the user reports that the temporary EC2 Caddy configuration used HTTP on port 80 and proxied to `frontend:8080`. These are distinct configurations: the temporary HTTP setup is not hardened public production. In the repository Compose configuration Caddy alone publishes TCP 80/443; PostgreSQL has no published port and persists to `foodloop_pgdata_prod` on an internal Docker network. Terraform already allows inbound TCP 80 and 443 while SSH remains restricted to `admin_cidr` in `infra/terraform/security.tf`. EC2's attached `foodloop-ec2-role` can obtain ECR auth and pull from the two repositories; local `foodloop-admin` needs push permissions. The current Ansible role does not install AWS CLI v2. The production environment file is reported created interactively on EC2 under `/opt/foodloop/config/` with restrictive permissions; its values are not recorded here. Rerunning Ansible can reset that directory's mode to `0750`; reapply private permissions before Compose use.
+The production frontend uses same-origin `/api/v1`; Nginx proxies API and SSE traffic privately to Express. The checked-in Caddyfile expects HTTPS for `FOODLOOP_DOMAIN`. On EC2, the user instead configured Caddy for the Elastic IP `3.6.159.143`, obtained a Let's Encrypt short-lived certificate, and added `default_sni` for IP-based TLS. The EC2 Caddy config was validated and recreated. Internal HTTP checks returned 200 for the frontend, `/api/health` (database connected), and `/api/v1`; a later Windows `curl.exe -Iv https://3.6.159.143` returned HTTP 200 for `/`. The external API check was not completed in that transcript because its JSON response was pasted into PowerShell as if it were a command. The repo's production Compose config publishes Caddy TCP 80/443 only; PostgreSQL has no host port and persists to `foodloop_pgdata_prod` on an internal Docker network. Terraform allows inbound TCP 80/443 while SSH remains restricted to `admin_cidr`. EC2's `foodloop-ec2-role` can pull ECR images but cannot describe EC2 snapshots; the local `foodloop-terraform` profile was used successfully for snapshot operations. The real production env file remains on EC2 and its values are intentionally not recorded. Rerunning Ansible can reset the config directory mode; reapply private permissions before Compose use.
 
 #### User-reported deployment milestones and evidence
 
 - Existing host: `i-0998980f6f7059da3`, Amazon Linux 2023, `t3.small`, x86_64, `ap-south-1`. The user reports successful SSH access and verification of Docker Engine `25.0.14` and Docker Compose `v5.8.0`.
+- SSH to the prior auto-assigned public IP timed out. An Elastic IP `3.6.159.143` was allocated (`eipalloc-0b8a65f6c53a9f360`) and associated with this instance (`eipassoc-0d38000f8f1cc1107`). `Test-NetConnection 3.6.159.143 -Port 22` succeeded, and SSH login using `$HOME\.ssh\foodloop-key.pem` succeeded. The Elastic IP should persist through stop/start while it remains allocated and associated; the website is unavailable while EC2 is stopped. Do not release or disassociate it if this address must remain stable.
 - The user reports that production frontend/backend images were built for the host architecture, pushed to the existing private ECR repositories, and checked with ECR image-describe commands. Release tag: `p9-20261124-222955`.
 - Frontend: `247558788371.dkr.ecr.ap-south-1.amazonaws.com/foodloop-frontend:p9-20261124-222955`, digest `sha256:b1719f0887ee3c6dac87e54c10e33a0e56eab1399a39587622d38cec62209e25`.
 - Backend (also intended for the worker): `247558788371.dkr.ecr.ap-south-1.amazonaws.com/foodloop-backend:p9-20261124-222955`, digest `sha256:90a0ef47dbcc6453bb07cb6ee3bcd132a37848b675e309c3b547efdf35e82b9e`.
 - The user reports transferring the non-secret Compose and Caddy files to `/opt/foodloop`, creating the production environment file directly under `/opt/foodloop/config/` with restrictive permissions, and using the EC2 instance role for ECR authentication rather than copying workstation credentials.
-- The user reports a browser visit to `http://13.200.252.1/dashboard/donor`: the React donor dashboard rendered, showed the donor organization's pending administrator-verification state, and displayed the UI's “Live” connection indicator. This is visual route-rendering evidence only; it does not prove API health, live SSE delivery, database connectivity or persistence, container health, or role workflows. The public IP can change after an instance stop/start.
-- No evidence supplied confirms PostgreSQL persistence, backend health, migration state on EC2, any service health status, SMTP delivery, worker health, admin bootstrap, or full integration tests. These remain unverified or pending.
+- On 28 November 2026, `docker compose --env-file config/.env.production -f compose.prod.yml ps` showed backend, Caddy, frontend, and PostgreSQL all `Up` and `(healthy)`, using image tag `p9-20261124-222955`; the containers had been created three days earlier and were up 29 minutes at the check. This is point-in-time evidence, not a claim about their current state.
+- A read-only production database count query showed users=1, organizations=1, donations=0, reservations=0, schema_migrations=8. These are production counts at that check and differ from the earlier local Phase 6 test database counts below.
+- A plain SQL database backup was copied from `/opt/foodloop/backups/foodloop-recovery-20261128-172119.sql` to `C:\Users\janhv\FoodLoopBackups\foodloop-recovery-20261128-172119.sql` (about 57 KB). Its SHA-256 was verified as `06ff2af83107aa089bfdcd3f3be8c09cc71d5eabad7372a49686b6fadb62b3ef`. EBS snapshot `snap-03feae48ceb66f593` for volume `vol-075dcb4419d006ffd` (30 GiB) reached `completed`.
+- Caddy's IP-based configuration passed `caddy validate`; its logs showed successful certificate issuance for `3.6.159.143`. After adding `default_sni`, Windows `curl.exe -Iv https://3.6.159.143` completed TLS and received HTTP 200 from Nginx/Caddy. This confirms an HTTPS response by IP at that time, not a custom domain or a successful browser walkthrough.
+- Earlier, before Elastic IP association, the user reported a browser visit to `http://13.200.252.1/dashboard/donor`: the React donor dashboard rendered, showed the donor organization's pending administrator-verification state, and displayed the UI's “Live” connection indicator. This is historical visual evidence only; it does not prove API health, live SSE delivery, database persistence, container health, or role workflows. That old address may no longer point to the instance.
+- No production SMTP/email delivery, worker job delivery, admin bootstrap/sign-in, or donor/recipient/volunteer/admin end-to-end workflows are evidenced. Compose output labels the worker healthy, but that does not prove an email reached an inbox. No production stop/start recovery test or database restore test is evidenced.
 
 #### Remaining Phase 9 work
 
-- [ ] Replace the temporary HTTP configuration with the repository's domain-based HTTPS Caddy configuration after configuring a real DNS name; confirm the current public address and DNS. Do not submit credentials over HTTP.
-- [ ] Rotate JWT, database and notification-encryption secrets that were previously shared, using a planned secure procedure. Do not record values in documentation.
-- [ ] Verify Compose service status, migrations, `GET /api/health` (which checks PostgreSQL), frontend-proxied API, database volume mount, and that PostgreSQL has no host port mapping.
+- [ ] Choose and configure a real domain and DNS A record to the Elastic IP; then replace/align the temporary IP-based Caddy configuration with the repository's domain-based config and verify domain HTTPS. Do not submit credentials over HTTP.
+- [ ] Review whether any JWT, database, SMTP, or notification-encryption secrets were exposed in the past; rotate any exposed values using a planned secure procedure. Do not record values in documentation.
+- [x] Point-in-time Compose status, migrations count (8), internal frontend/API health, connected database, and direct HTTPS homepage by Elastic IP were checked.
+- [ ] Verify the production PostgreSQL volume mount and confirm its port 5432 is not published on the EC2 host.
 - [ ] Configure and verify SMTP before expecting the notification worker to become healthy or deliver email; SMTP was postponed and worker/email delivery are unverified.
 - [ ] Perform the existing one-time production admin bootstrap securely after migrations and backend health, then test admin sign-in. Do not repeat a successful seed.
 - [ ] Verify donor, recipient, volunteer, and admin workflows and retain genuine, redacted evidence. The observed donor organization is still awaiting admin approval.
 - [ ] Verify database backup/restore procedure and document actual results before treating the deployment as production-ready.
 
-This documentation update did not build or push images, connect to EC2, run deployment commands, or independently validate AWS state. The supplied browser evidence shows the dashboard route rendered over HTTP; it does not establish a fully verified production deployment.
+The transcript confirms the deployment was live and returned HTTP 200 over HTTPS by Elastic IP at the time of testing. It does not establish a custom domain, full browser workflow, successful email delivery, restore readiness, or current AWS/EC2 state. This documentation update did not connect to AWS or run deployment commands.
 
 #### Phase 9 operating notes
 
@@ -185,8 +191,8 @@ This documentation update did not build or push images, connect to EC2, run depl
 - Required runtime settings are `ECR_REGISTRY`/`IMAGE_TAG` (image selection), `FOODLOOP_DOMAIN`/`CORS_ORIGIN` (HTTPS host and browser origin), `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` (database), `JWT_SECRET`/`JWT_EXPIRES_IN` (server-side tokens), `SMTP_HOST`/`SMTP_PORT`/`SMTP_SECURE`/`SMTP_USER`/`SMTP_PASSWORD`/`SMTP_FROM`/`SMTP_MESSAGE_DOMAIN` (worker mail), `NOTIFICATION_POLL_MS`/`NOTIFICATION_MAX_ATTEMPTS`/`NOTIFICATION_RETRY_BASE_MS` (worker retry), `NOTIFICATION_ENCRYPTION_KEY` (OTP email payload encryption), and optional `ADMIN_NOTIFICATION_EMAIL`. The one-time seed separately uses `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_FULL_NAME`, and `ADMIN_PHONE`.
 - Compose sets `NODE_ENV=production` and `PORT=4000` and constructs `DATABASE_URL` from `POSTGRES_*`; optional backend `DB_POOL_MAX` keeps its default of 10. `SMTP_TEST_TRANSPORT` is test-only and is not passed in production.
 - Initial admin creation uses the existing `npm run db:seed-admin` script once after migrations and backend health. The `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_FULL_NAME`, and `ADMIN_PHONE` values are read interactively, passed only to that one-off process, then unset; they are not part of `.env.production`. The script bcrypt-hashes the password and will not promote a non-admin account.
-- `infra/terraform/security.tf` already permits inbound public TCP 80/443 and restricts SSH TCP 22 to the configured admin `/32`; it has no API or PostgreSQL ingress. A real DNS record must point the configured domain to the EC2 address for Caddy HTTPS. Ansible prepares `/opt/foodloop/{config,backups,logs}` with `ec2-user:docker`, mode `0750`; it does not install AWS CLI v2, whose manual install is documented in the runbook.
-- Once domain-based HTTPS is configured, smoke test `curl --fail --show-error https://<domain>/api/health` and `curl --fail --show-error https://<domain>/api/v1`; the health route checks PostgreSQL connectivity. The detailed runbook also verifies worker health, no host mapping for PostgreSQL port 5432, persistent volume name, and database backups. Do not count the current HTTP dashboard render as these checks.
+- `infra/terraform/security.tf` permits inbound public TCP 80/443 and restricts SSH TCP 22 to the configured admin `/32`; it has no API or PostgreSQL ingress. Elastic IP `3.6.159.143` was associated with this instance. Elastic IPs remain stable through ordinary stop/start while retained and associated, but a stopped instance cannot serve the site and AWS may charge for the Elastic IP while stopped. Ansible prepares `/opt/foodloop/{config,backups,logs}` with `ec2-user:docker`, mode `0750`; it does not install AWS CLI v2.
+- For an IP-based smoke check, start EC2 and verify the instance is running, then use `curl.exe -I https://3.6.159.143/` and `curl.exe -i https://3.6.159.143/api/health`. For the intended domain deployment, configure DNS and test `https://<domain>/`, `/api/health`, and `/api/v1`. The detailed runbook also checks worker health, PostgreSQL host-port exposure, persistent volume name, and backups.
 - Roll back application images by changing `IMAGE_TAG` to a retained prior immutable tag, then run `docker compose --env-file config/.env.production -f compose.prod.yml pull frontend backend worker` and `docker compose --env-file config/.env.production -f compose.prod.yml up -d frontend backend worker`. The pinned project name and explicit volumes preserve `foodloop_pgdata_prod`, `foodloop_caddy_data`, and `foodloop_caddy_config`; do not remove or recreate them. Review migration compatibility before running an older image against a newer schema.
 - The pinned Nginx image version and configuration were prepared locally. Nginx CLI validation was unavailable on the workstation; the production Nginx configuration has not been validated by starting a container or reaching EC2.
 
@@ -540,8 +546,8 @@ Expected rollback tests deliberately trigger PostgreSQL check-constraint errors 
 
 ## 12. Current limitations and explicitly unimplemented work
 
-- The user reports Phase 7 provisioning and Phase 8 host configuration/verification complete. AWS live drift has not been independently checked during this documentation update. For Phase 9, user-supplied evidence reports immutable ECR image pushes and a donor dashboard render over temporary EC2 HTTP; broader deployment verification and hardening remain pending as described above.
-- Phase 9 is partial; Phases 10–12 remain pending. Puppet is excluded from the roadmap.
+- The user reports Phase 7 provisioning and Phase 8 host configuration/verification complete. Phase 9 user-supplied terminal evidence includes healthy production containers, database connectivity, migration count, a verified local SQL backup and completed EBS snapshot, restored SSH using an Elastic IP, and HTTP 200 over HTTPS by IP. AWS live state was not independently checked during this documentation update. A real domain, mail delivery, admin bootstrap, full role workflows, and restore testing remain pending.
+- Phase 9 is deployed with production follow-ups pending; Phases 10–12 remain pending. Puppet is excluded from the roadmap.
 - Admin DevOps, task management, and platform settings screens are placeholders, not connected production controls.
 - Real SMTP inbox delivery was not verified during the Phase 6 container smoke check; the worker did start and pass its health check using the configured worker/database state.
 - No fake organization verification, monitoring state, demo user, or production deployment status is generated. Organization status, worker status, queue status, and analytics are drawn from persisted records.
