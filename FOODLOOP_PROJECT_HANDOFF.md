@@ -579,3 +579,92 @@ Expected rollback tests deliberately trigger PostgreSQL check-constraint errors 
 - [Phase 8 Ansible host configuration and instructions](infra/ansible/README.md)
 - [Phase 9 production deployment runbook](infra/deploy/README.md)
 - [Database migrations](database/migrations/)
+
+## 14. Phase 11 — Local Monitoring Implementation
+
+This dated update records the local monitoring work added after the earlier Phase 11 status. It does not revise the historical phase descriptions above. Monitoring is a local Docker demonstration and is not connected to production EC2.
+
+### Monitoring stack
+
+- **cAdvisor:** `gcr.io/cadvisor/cadvisor:v0.49.1` collects Docker container resource data, including CPU and memory metrics, on internal port `8080`. Prometheus scrapes it at `cadvisor:8080`. cAdvisor is not published on a host port. Its Compose service uses privileged access and mounts Docker/host filesystem and cgroup paths read-only; this grants broad host/container visibility and is intended only for local use. Docker Desktop on Windows/WSL2 may expose different or incomplete host metrics than native Linux.
+- **Prometheus:** `prom/prometheus:v3.5.0`, available locally at `http://localhost:9090` and targets at `http://localhost:9090/targets`. It scrapes itself and cAdvisor every 15 seconds, as configured in `monitoring/prometheus.yml`. Data is stored in the named volume `foodloop_prometheus_data`.
+- **Grafana:** `grafana/grafana:12.1.1`, available locally at `http://localhost:3000`. The Prometheus data source is provisioned by `monitoring/grafana/provisioning/datasources/prometheus.yml` at the internal URL `http://prometheus:9090` and is the default data source. Grafana data is stored in `foodloop_grafana_data`. The local demo admin username is `admin`; its password is supplied through `FOODLOOP_GRAFANA_ADMIN_PASSWORD`, with a local-demo-only fallback configured in the Compose overlay. Do not reuse production credentials or document the fallback as a production credential.
+- **Compose overlay:** `docker-compose.monitoring.yml` adds the monitoring services to the default Compose network when used with the root `docker-compose.yml`. Prometheus and Grafana ports bind to localhost only; cAdvisor has no host-published port.
+
+### Grafana dashboard
+
+The user reports manually creating the dashboard **FoodLoop Monitoring** with these panels:
+
+1. **Prometheus Target Status** — `up`
+2. **FoodLoop Container CPU Usage** — `rate(container_cpu_usage_seconds_total[1m])`
+3. **FoodLoop Container Memory Usage** — `container_memory_working_set_bytes`
+
+The user reports Prometheus and cAdvisor targets were observed as **UP**. Target availability confirms that Prometheus can reach the target endpoints; it does not by itself prove that the CPU and memory queries returned useful container series. CPU and memory metric collection remains unverified unless their query results are inspected.
+
+### Verification reported by the user
+
+The user reports Docker Desktop was running with its Linux container engine; the merged Compose configuration validated; Prometheus, Grafana, and cAdvisor started; Grafana provisioned the Prometheus data source; Prometheus and cAdvisor targets showed **UP**; and the dashboard and panels listed above were created. These are user-reported checks, not independently re-run as part of this documentation update. Target status is distinct from confirmed CPU/memory data collection.
+
+### Architecture
+
+```mermaid
+flowchart LR
+  subgraph FoodLoop[FoodLoop Compose containers]
+    DB[PostgreSQL]
+    API[Backend]
+    WEB[Frontend]
+    WORKER[Worker]
+  end
+  DB --> CAD[cAdvisor]
+  API --> CAD
+  WEB --> CAD
+  WORKER --> CAD
+  CAD -->|container metrics| PROM[Prometheus]
+  PROM -->|self-scrape| PROM
+  PROM -->|provisioned data source| GRAF[Grafana dashboard]
+```
+
+### Operational commands
+
+Run from the repository root in PowerShell. The following commands are reported as used for this local monitoring stack:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.monitoring.yml config --quiet
+
+docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
+
+docker compose -f docker-compose.yml -f docker-compose.monitoring.yml ps
+
+docker compose -f docker-compose.yml -f docker-compose.monitoring.yml logs --tail=60 prometheus grafana cadvisor
+```
+
+To stop only the monitoring services while retaining their named volumes:
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.monitoring.yml stop prometheus grafana cadvisor
+```
+
+Do not use `docker compose down -v` if monitoring history or FoodLoop database data must be retained.
+
+### Monitoring scope and limitations
+
+- This is a local Docker monitoring demonstration, not production monitoring.
+- It is not connected to the production EC2 instance; EC2 monitoring remains pending.
+- Alertmanager and automated notifications are not configured.
+- The Grafana dashboard was created manually and is not provisioned automatically.
+- Prometheus and cAdvisor target availability was reported; successful CPU and memory metric results have not been established by that status alone.
+- Do not claim production monitoring or alerting is complete.
+
+### Phase 11 local monitoring status update (30 November 2026)
+
+| Component | Status |
+|---|---|
+| Local Prometheus | Implemented |
+| Local Grafana | Implemented |
+| cAdvisor integration | Implemented |
+| Prometheus and cAdvisor targets | Observed UP (user-reported) |
+| Grafana dashboard | Created manually (user-reported) |
+| CPU metric query | Configured; data verification pending |
+| Memory metric query | Configured; data verification pending |
+| Production EC2 monitoring | Pending |
+| Alertmanager | Pending |
