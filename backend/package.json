@@ -10,7 +10,7 @@
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed-admin": "tsx src/db/seed-admin.ts",
     "notifications:worker": "tsx src/notifications/worker.ts",
-    "test": "tsx --test test/auth.test.ts test/donations.test.ts test/assignments.test.ts test/dashboard-status.test.ts test/notifications.test.ts"
+    "test": "tsx --test --test-concurrency=1 test/auth.test.ts test/donations.test.ts test/assignments.test.ts test/dashboard-status.test.ts test/notifications.test.ts"
   },
   "dependencies": {
     "bcrypt": "^6.0.0",
