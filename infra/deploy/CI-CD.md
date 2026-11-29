@@ -1,143 +1,63 @@
 # FoodLoop GitHub Actions CI and ECR publishing
 
-## Workflow behavior
+## Workflow and verified status
 
-The workflow is `.github/workflows/foodloop-ci-ecr.yml`. It uses the repository's `main` default branch and performs these steps:
+The workflow is `.github/workflows/foodloop-ci-ecr.yml`.
 
-| Event | Validation | Publish images |
+| Event | Validation | Image publishing |
 |---|---|---|
-| Pull request targeting `main` | `npm ci`, `npm run build`, `npm test`, and non-publishing builds of both production Docker images | No |
-| Push to `main` | Same checks | Yes, after validation passes |
+| Pull request targeting `main` | Dependency installation, frontend/backend build, backend tests, and non-publishing Docker image builds | No |
+| Push to `main` | Same validation | Yes, after validation succeeds |
 
-The validation job uses Node.js 22, matching the Node.js version in the application Dockerfiles. The root `npm run build` builds the frontend and backend workspaces. The existing root `npm test` runs the backend Node test suite. Docker builds use the root context and production Dockerfiles but do not publish on pull requests. Pull requests do not receive `id-token: write`, assume an AWS role, or publish images. The workflow does not deploy to EC2.
+The latest GitHub Actions result reported for this project shows both the application validation job and the Docker build/ECR publishing job succeeded. The workflow checks out the repository, installs locked dependencies with `npm ci --include=optional`, runs `npm run build` and `npm test`, and builds the production Docker images. PostgreSQL-backed integration tests use a PostgreSQL 16 service and run the test files serially to avoid concurrent creation of the database-level `pgcrypto` extension. Pull requests do not publish images or receive AWS OIDC token permission. The workflow does not deploy to EC2.
 
-The publishing job builds the backend from `backend/Dockerfile` and the production frontend from `frontend/Dockerfile.prod`, using the repository root as the build context and `linux/amd64` for the current EC2 architecture. It publishes to the existing repositories in `ap-south-1`:
+The workflow uses Node.js 22. On pushes to `main`, it publishes images for `linux/amd64` to the private ECR repositories in AWS account `247558788371`, region `ap-south-1`:
 
-- `247558788371.dkr.ecr.ap-south-1.amazonaws.com/foodloop-backend:<full-commit-SHA>`
-- `247558788371.dkr.ecr.ap-south-1.amazonaws.com/foodloop-frontend:<full-commit-SHA>`
+- `foodloop-backend`
+- `foodloop-frontend`
 
-ECR currently reports both repositories as immutable, scan-on-push, and AES-256 encrypted. The workflow checks for an existing full-SHA tag before building each image so reruns do not try to overwrite an immutable tag. A partial first publish can therefore be completed by rerunning the workflow.
+Each image is tagged with the full Git commit SHA, for example `<registry>/foodloop-backend:<full-commit-SHA>`. The repositories are immutable, and the workflow checks whether a commit-SHA tag already exists before attempting to publish it again. No particular commit tag or digest is recorded here; use the AWS Console or CLI below to inspect actual published images.
 
-Third-party actions are pinned to full commit SHAs, with release versions noted in comments. Review and update these pins through normal dependency maintenance.
+## AWS authentication and repository access
 
-## Verified readiness
+GitHub Actions authenticates using the GitHub OIDC identity provider and the IAM role `foodloop-github-actions-ecr-publish`. GitHub issues a short-lived identity token for the workflow; AWS Security Token Service validates the token against the role trust policy and returns temporary credentials. The workflow does not store or use permanent AWS access keys.
 
-GitHub repository metadata and read-only AWS checks on 2026-11-29 confirmed:
+The role ARN is `arn:aws:iam::247558788371:role/foodloop-github-actions-ecr-publish`; the workflow receives it through the repository variable `AWS_ROLE_ARN`. The role's trust is restricted to this repository's `main` branch. Its inline ECR policy grants `ecr:GetAuthorizationToken` for authentication and `ecr:DescribeImages`, `ecr:BatchCheckLayerAvailability`, `ecr:BatchGetImage`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`, `ecr:CompleteLayerUpload`, and `ecr:PutImage` only on:
 
-- Repository: `Nigamjanhvi/Foodloop`, default branch `main`.
-- GitHub owner ID: `148988628`; repository ID: `1453072517`; repository creation time: `2026-11-10T18:59:44Z`.
-- AWS account `247558788371`, region `ap-south-1`.
-- ECR repositories `foodloop-frontend` and `foodloop-backend` exist with the settings listed above.
-- No IAM OIDC identity provider for GitHub Actions is present.
-- The target role `foodloop-github-actions-ecr-publish` is absent. The only matching FoodLoop role found was `foodloop-ec2-role`; it is the EC2 image-pull role and must not be reused.
+- `arn:aws:ecr:ap-south-1:247558788371:repository/foodloop-backend`
+- `arn:aws:ecr:ap-south-1:247558788371:repository/foodloop-frontend`
 
-Because GitHub created this repository after 2026-07-15, its default OIDC `sub` format includes immutable owner and repository IDs. For a `push` to `main` with no GitHub custom subject template, the exact default subject is:
+It has no EC2 deployment, IAM administration, Terraform, repository administration, or image deletion permissions. The separate `foodloop-ec2-role` is used by EC2 to pull images and is not used by GitHub Actions. Third-party workflow actions are pinned to full commit SHAs; review those pins through normal dependency maintenance.
 
-```text
-repo:Nigamjanhvi@148988628/Foodloop@1453072517:ref:refs/heads/main
+ECR repositories are private so images are available only to AWS principals authorized by IAM. This keeps application artifacts out of a public registry and lets GitHub Actions publish and EC2 pull using separate, narrowly scoped roles.
+
+## Find and verify published images
+
+In the AWS Console, select account `247558788371` and region `ap-south-1`, then open **Elastic Container Registry → Private registry → Repositories**. Select `foodloop-backend` or `foodloop-frontend` to view image tags, digests, and push timestamps.
+
+To inspect tags, digests, and push times from PowerShell with an AWS identity authorized to describe these repositories:
+
+```powershell
+aws ecr describe-images `
+  --repository-name foodloop-backend `
+  --region ap-south-1 `
+  --query "sort_by(imageDetails,&imagePushedAt)[].{Tags:imageTags,Digest:imageDigest,PushedAt:imagePushedAt}" `
+  --output table
+
+aws ecr describe-images `
+  --repository-name foodloop-frontend `
+  --region ap-south-1 `
+  --query "sort_by(imageDetails,&imagePushedAt)[].{Tags:imageTags,Digest:imageDigest,PushedAt:imagePushedAt}" `
+  --output table
 ```
 
-The GitHub OIDC customization endpoint was not available to the read-only repository connection, so a custom subject template could not be ruled out and an issued token's claim was not directly captured. The trust policy below uses GitHub's verified immutable default. A customized `sub` would fail closed and must be checked in GitHub Actions OIDC settings before role creation. GitHub documents this immutable subject format for repositories created after 2026-07-15. [GitHub OIDC subject reference](https://docs.github.com/en/actions/reference/security/oidc)
+Compare an image tag to the full commit SHA shown in the corresponding successful GitHub Actions run. `imagePushedAt` is the registry timestamp; it is not a deployment timestamp. ECR publication alone does not mean EC2 is running that image.
 
-The workflow's `ap-south-1` region, account `247558788371`, main-only publish condition, and `vars.AWS_ROLE_ARN` input match the proposed role and repositories. The workflow grants `id-token: write` only to its publish job; pull requests have no AWS token permission. No AWS IAM or ECR resources were changed for this setup.
+## Remaining work
 
-### Step 3 preflight outcome (2026-11-29)
+- Automated deployment from GitHub Actions to EC2 is not implemented. The workflow only builds and publishes images.
+- Production health and application workflows still require independent verification on EC2.
+- Prometheus, Grafana, and alerting/monitoring are not implemented.
+- Keep recording actual run results, commit SHAs, image digests, and timestamps when collecting deployment evidence; do not infer them from this guide.
 
-The GitHub repository metadata reconfirmed the owner/name, IDs, creation date, and `main` default branch. Since the repository was created after the immutable-subject rollout, the default subject shown above is the expected main-branch subject. However, the available GitHub connection cannot read the repository's OIDC subject customization endpoint, and no issued token was available. Per the Step 3 safety instruction, AWS resource creation stopped before creating the provider or role. Check the repository's OIDC subject customization setting and confirm the actual `sub` equals the documented default before retrying.
-
-AWS preflight confirmed the account, the two existing ECR repository ARNs, no GitHub OIDC provider, and no role named `foodloop-github-actions-ecr-publish`. No AWS resources or policies were created or changed.
-
-## AWS setup required before image publishing
-
-The following AWS changes are proposed only; they have **not** been made. They require approval before execution.
-
-1. Create this IAM OpenID Connect provider:
-
-   ```text
-   Provider URL: https://token.actions.githubusercontent.com
-   Client ID / audience: sts.amazonaws.com
-   Provider ARN: arn:aws:iam::247558788371:oidc-provider/token.actions.githubusercontent.com
-   ```
-
-2. Create role `foodloop-github-actions-ecr-publish` with ARN `arn:aws:iam::247558788371:role/foodloop-github-actions-ecr-publish` and this trust policy. It trusts only the exact repository subject for pushes to `main`:
-
-   ```json
-   {
-     "Version": "2012-10-17",
-     "Statement": [
-       {
-         "Effect": "Allow",
-         "Principal": {
-           "Federated": "arn:aws:iam::247558788371:oidc-provider/token.actions.githubusercontent.com"
-         },
-         "Action": "sts:AssumeRoleWithWebIdentity",
-         "Condition": {
-           "StringEquals": {
-             "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-             "token.actions.githubusercontent.com:sub": "repo:Nigamjanhvi@148988628/Foodloop@1453072517:ref:refs/heads/main"
-           }
-         }
-       }
-     ]
-   }
-   ```
-
-3. Attach inline policy `foodloop-github-actions-ecr-publish-policy` to this role:
-
-   ```text
-   arn:aws:ecr:ap-south-1:247558788371:repository/foodloop-backend
-   arn:aws:ecr:ap-south-1:247558788371:repository/foodloop-frontend
-   ```
-
-   ```json
-   {
-     "Version": "2012-10-17",
-     "Statement": [
-       {
-         "Sid": "ECRAuthentication",
-         "Effect": "Allow",
-         "Action": "ecr:GetAuthorizationToken",
-         "Resource": "*"
-       },
-       {
-         "Sid": "PublishOnlyFoodLoopImages",
-         "Effect": "Allow",
-         "Action": [
-           "ecr:DescribeImages",
-           "ecr:BatchCheckLayerAvailability",
-           "ecr:BatchGetImage",
-           "ecr:InitiateLayerUpload",
-           "ecr:UploadLayerPart",
-           "ecr:CompleteLayerUpload",
-           "ecr:PutImage"
-         ],
-         "Resource": [
-           "arn:aws:ecr:ap-south-1:247558788371:repository/foodloop-backend",
-           "arn:aws:ecr:ap-south-1:247558788371:repository/foodloop-frontend"
-         ]
-       }
-     ]
-   }
-   ```
-
-Do not grant EC2, IAM, Terraform, ECR repository administration, or image deletion permissions to this role. Keep the EC2 pull role separate.
-
-The ECR actions above cover the workflow's existing-tag check and Docker image push; the AWS ECR guide documents the push API permissions and repository-scoped ARNs. [AWS ECR push permissions](https://docs.aws.amazon.com/AmazonECR/latest/userguide/image-push-iam.html)
-
-## GitHub configuration required
-
-In the repository's **Settings → Secrets and variables → Actions → Variables**, add:
-
-| Variable | Value |
-|---|---|
-| `AWS_ROLE_ARN` | `arn:aws:iam::247558788371:role/foodloop-github-actions-ecr-publish` |
-
-This ARN is configuration, not a credential, so it belongs in a repository variable rather than a secret. No AWS access key ID or secret access key is required or used. GitHub Actions must be enabled for the repository. Confirm the workflow permissions and branch protections in GitHub; the GitHub CLI was unavailable in the inspected environment, so those repository settings and existing variables/secrets were not inspected. Secret values were not accessed.
-
-## Current status and first run
-
-- **Validation workflow:** prepared. It can run on a pull request after the workflow is pushed to GitHub.
-- **ECR publishing:** blocked pending approval and creation of the AWS OIDC provider/role, confirmation that no custom GitHub OIDC subject template overrides the verified immutable default, and setting `AWS_ROLE_ARN` in GitHub.
-- **Full pipeline test:** not yet run. After setup, open a pull request to `main` to verify validation. A push to `main` publishes both images after the checks pass; it does not update the production EC2 host.
-
-Do not add long-lived AWS credentials to GitHub secrets, workflow files, or repository files.
+See the [production deployment runbook](README.md) for the current EC2 operating procedures and limitations.

@@ -119,7 +119,7 @@ Foodloop/
 
 ### Phase status
 
-Phases 1–6 (application foundation, authentication, food donation and reservations, volunteer pickup/delivery verification, notifications and impact analytics, and local Docker Compose) are completed. Phase 7 (Terraform infrastructure) and Phase 8 (Ansible host configuration) are completed as described below. Phase 9 is deployed and responding on EC2, with user-supplied terminal evidence for healthy containers, database connectivity, backups, SSH, and HTTPS by Elastic IP. Production readiness is still incomplete: a real DNS name, SMTP verification, admin bootstrap, role workflows, secret rotation review, and further operational checks remain. Phases 10–12 remain pending.
+Phases 1–6 (application foundation, authentication, food donation and reservations, volunteer pickup/delivery verification, notifications and impact analytics, and local Docker Compose) are completed. Phase 7 (Terraform infrastructure) and Phase 8 (Ansible host configuration) are completed as described below. Phase 9 is deployed and responding on EC2, with user-supplied terminal evidence for healthy containers, database connectivity, backups, SSH, and HTTPS by Elastic IP. Production readiness is still incomplete: a real DNS name, SMTP verification, admin bootstrap, role workflows, secret rotation review, and further operational checks remain. Phase 10 CI validation and ECR publishing are reported successful. Automated EC2 deployment, Phase 11 monitoring, and Phase 12 final integration evidence/report remain pending.
 
 ### Phase 7 — Terraform AWS infrastructure
 
@@ -196,13 +196,17 @@ The transcript confirms the deployment was live and returned HTTP 200 over HTTPS
 - Roll back application images by changing `IMAGE_TAG` to a retained prior immutable tag, then run `docker compose --env-file config/.env.production -f compose.prod.yml pull frontend backend worker` and `docker compose --env-file config/.env.production -f compose.prod.yml up -d frontend backend worker`. The pinned project name and explicit volumes preserve `foodloop_pgdata_prod`, `foodloop_caddy_data`, and `foodloop_caddy_config`; do not remove or recreate them. Review migration compatibility before running an older image against a newer schema.
 - The pinned Nginx image version and configuration were prepared locally. Nginx CLI validation was unavailable on the workstation; the production Nginx configuration has not been validated by starting a container or reaching EC2.
 
-### Phase 10 — GitHub Actions CI/CD (pending)
+### Phase 10 — GitHub Actions CI and ECR publishing (CI/publishing complete; EC2 deployment pending)
 
-Automate the agreed build/test/security-scan/image-push/deployment workflow only after Phase 9 is working manually. Do not store AWS credentials or application secrets in workflow files.
+- Workflow: `.github/workflows/foodloop-ci-ecr.yml`; operating instructions: `infra/deploy/CI-CD.md`.
+- The latest GitHub Actions result reported for the project passed the application validation job and Docker build/ECR publishing job. Validation installs locked dependencies, builds frontend and backend, runs backend tests against a PostgreSQL 16 service, and builds both production images without publishing on pull requests. Test files run serially because migrations create the database-level `pgcrypto` extension while using isolated schemas.
+- On successful pushes to `main`, the workflow publishes the backend and production frontend images to private ECR repositories `foodloop-backend` and `foodloop-frontend` in AWS account `247558788371`, region `ap-south-1`. Tags use the full Git commit SHA. No particular run ID, image tag, digest, or push timestamp is asserted in this handoff; retrieve those from the actual Actions run and ECR image details.
+- GitHub Actions authenticates to AWS using OIDC and the `foodloop-github-actions-ecr-publish` IAM role. The role is restricted to publishing to the two FoodLoop repositories. No permanent AWS access keys are stored in the repository/workflow.
+- ECR is private so registry access is controlled by AWS IAM: GitHub Actions publishes through its dedicated role and EC2 uses its separate image-pull role. The workflow does **not** deploy images to EC2 or verify production health.
 
-### Phase 11 — Nagios monitoring (pending)
+### Phase 11 — Prometheus, Grafana, and alerting (pending)
 
-Add and verify the planned Nagios monitoring and alerting after the deployed services and health checks are established.
+Monitoring deployment, metrics collection, dashboards, and alerting have not been implemented or verified.
 
 ### Phase 12 — Integration testing, evidence, and final report (pending)
 
@@ -547,7 +551,7 @@ Expected rollback tests deliberately trigger PostgreSQL check-constraint errors 
 ## 12. Current limitations and explicitly unimplemented work
 
 - The user reports Phase 7 provisioning and Phase 8 host configuration/verification complete. Phase 9 user-supplied terminal evidence includes healthy production containers, database connectivity, migration count, a verified local SQL backup and completed EBS snapshot, restored SSH using an Elastic IP, and HTTP 200 over HTTPS by IP. AWS live state was not independently checked during this documentation update. A real domain, mail delivery, admin bootstrap, full role workflows, and restore testing remain pending.
-- Phase 9 is deployed with production follow-ups pending; Phases 10–12 remain pending. Puppet is excluded from the roadmap.
+- Phase 9 is deployed with production follow-ups pending. Phase 10 CI validation and ECR publishing are reported successful, but automated EC2 deployment remains unimplemented. Phase 11 monitoring and Phase 12 final integration evidence/report remain pending. Puppet is excluded from the roadmap.
 - Admin DevOps, task management, and platform settings screens are placeholders, not connected production controls.
 - Real SMTP inbox delivery was not verified during the Phase 6 container smoke check; the worker did start and pass its health check using the configured worker/database state.
 - No fake organization verification, monitoring state, demo user, or production deployment status is generated. Organization status, worker status, queue status, and analytics are drawn from persisted records.
