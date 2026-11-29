@@ -14,6 +14,22 @@ jobs:
     name: Validate application
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: foodloop_test
+          POSTGRES_USER: foodloop_test
+          POSTGRES_PASSWORD: foodloop_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U foodloop_test -d foodloop_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      TEST_DATABASE_URL: postgresql://foodloop_test:foodloop_test_password@localhost:5432/foodloop_test
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
