@@ -1,4 +1,4 @@
-﻿# FoodLoop — Project Implementation and Operations Guide
+# FoodLoop — Project Implementation and Operations Guide
 
 **Project:** FoodLoop community surplus food rescue platform  
 **Snapshot date:** 29 November 2026
@@ -309,7 +309,7 @@ API base path is `/api/v1` unless shown otherwise. Successful API responses use 
 | POST   | `/api/v1/organizations`     | Donor/NGO                                       | Add an organization                       |
 | GET    | `/api/v1/organizations/me`  | Donor/NGO                                       | Current user’s organization/service areas |
 
-Registration password policy is at least 12 characters, including uppercase, lowercase, and a number. Login accepts at least 6 characters for legacy compatibility. Public registration does not accept the admin role.
+Registration and admin bootstrap require at least 6 characters, with no character-type requirements. Login continues to accept existing account passwords. Public registration does not accept the admin role.
 
 ### Administration
 

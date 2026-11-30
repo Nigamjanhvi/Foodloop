@@ -128,7 +128,7 @@ Compose sets `NODE_ENV=production` and `PORT=4000`, and constructs `DATABASE_URL
 
 Generate secrets with a trusted password manager or secret generator and enter them directly in the EC2 editor; do not print them in a terminal or put them in command arguments or shell history. Use a URL-safe random password for `POSTGRES_PASSWORD` because the application builds `DATABASE_URL` from it.
 
-The Compose variables listed above provide image selection and service configuration. `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_FULL_NAME`, and `ADMIN_PHONE` are **not** runtime variables in this Compose file. The existing `db:seed-admin` script requires them only for initial administrator bootstrap; `ADMIN_PASSWORD` must be 16–128 characters and `ADMIN_PHONE` must pass the existing E.164 phone schema. Do not put these values into `.env.production` or the normal app environment.
+The Compose variables listed above provide image selection and service configuration. `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_FULL_NAME`, and `ADMIN_PHONE` are **not** runtime variables in this Compose file. The existing `db:seed-admin` script requires them only for initial administrator bootstrap; `ADMIN_PASSWORD` must be 6–128 characters and `ADMIN_PHONE` must pass the existing E.164 phone schema. Do not put these values into `.env.production` or the normal app environment.
 
 Run the existing root script only once after the production database migrations have completed and the backend is healthy, before onboarding users. Enter the credentials interactively in the EC2 SSH shell; the password prompt is silent, the values are not placed in shell history or command arguments, and they are unset after the one-off process:
 
@@ -138,7 +138,7 @@ cd /opt/foodloop
 docker compose --env-file config/.env.production -f compose.prod.yml ps backend
 docker compose --env-file config/.env.production -f compose.prod.yml logs --tail=50 backend
 read -r -p 'Admin email: ' ADMIN_EMAIL
-read -r -s -p 'Admin password (16-128 characters): ' ADMIN_PASSWORD; printf '\n'
+read -r -s -p 'Admin password (6-128 characters): ' ADMIN_PASSWORD; printf '\n'
 read -r -p 'Admin full name: ' ADMIN_FULL_NAME
 read -r -p 'Admin phone (E.164): ' ADMIN_PHONE
 export ADMIN_EMAIL ADMIN_PASSWORD ADMIN_FULL_NAME ADMIN_PHONE

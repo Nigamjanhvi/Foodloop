@@ -6,14 +6,14 @@ import { pool } from './pool.js';
 
 const input = z.object({
   ADMIN_EMAIL: z.string().email().max(254),
-  ADMIN_PASSWORD: z.string().min(16).max(128),
+  ADMIN_PASSWORD: z.string().min(6).max(128),
   ADMIN_FULL_NAME: z.string().trim().min(2).max(120),
   ADMIN_PHONE: phoneSchema,
 });
 
 try {
   const parsed = input.safeParse(process.env);
-  if (!parsed.success) throw new Error('Set ADMIN_EMAIL, ADMIN_PASSWORD (at least 16 characters), ADMIN_FULL_NAME, and ADMIN_PHONE in E.164 format.');
+  if (!parsed.success) throw new Error('Set ADMIN_EMAIL, ADMIN_PASSWORD (at least 6 characters), ADMIN_FULL_NAME, and ADMIN_PHONE in E.164 format.');
   const { ADMIN_EMAIL, ADMIN_PASSWORD, ADMIN_FULL_NAME, ADMIN_PHONE } = parsed.data;
   const existing = await pool.query('SELECT id, role, phone, phone_e164, password_hash FROM users WHERE LOWER(email) = LOWER($1)', [ADMIN_EMAIL]);
   if (existing.rowCount) {
