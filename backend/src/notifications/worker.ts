@@ -29,7 +29,7 @@ async function main(){
     while(!stopping){
       try{
         const processed=await processNextNotification(pool,transport,workerId,{maxAttempts,baseRetryMs,
-          encryptionKey:process.env.NOTIFICATION_ENCRYPTION_KEY??'',from:process.env.SMTP_FROM??'',messageDomain:process.env.SMTP_MESSAGE_DOMAIN??'localhost'});
+          from:process.env.SMTP_FROM??'',messageDomain:process.env.SMTP_MESSAGE_DOMAIN??'localhost'});
         if(!processed)await new Promise((resolve)=>setTimeout(resolve,pollMs));
       }catch(error){const message=(error instanceof Error?error.message:'Unknown worker error').slice(0,1000);console.error(JSON.stringify({event:'notification.worker.error',error:message}));await pool.query('UPDATE notification_worker_state SET heartbeat_at=NOW(),last_error=$2 WHERE worker_id=$1',[workerId,message]).catch(()=>undefined);await new Promise((resolve)=>setTimeout(resolve,pollMs));}
     }

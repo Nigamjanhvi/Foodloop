@@ -30,6 +30,8 @@ export function createApp(pool: Pool, jwtSecret: string) {
   const app = express();
   const authenticate = createAuthenticate(pool, jwtSecret);
   app.disable('x-powered-by');
+  // Production requests pass through Caddy and frontend Nginx before reaching the API.
+  app.set('trust proxy', process.env.NODE_ENV === 'production' ? 2 : false);
   app.use(helmet());
   app.use(cors({ origin: process.env.CORS_ORIGIN?.split(',').map((origin) => origin.trim()).filter(Boolean) ?? 'http://localhost:5173' }));
   app.use(express.json({ limit: '1mb' }));

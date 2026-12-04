@@ -1,6 +1,6 @@
 import '../src/config/env.js';
 import assert from 'node:assert/strict';
-import { createHmac, randomBytes } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -43,16 +43,6 @@ function food(){
     pickup_address:'1 Community Road, Phagwara',city:'Phagwara',locality:'Central',pincode:'144401',
     collection_deadline:new Date(Date.now()+4*60*60_000).toISOString()};
 }
-async function issueCode(kind:'pickup'|'delivery',assignmentId:string,token:string){
-  const result=await request(app).post(`/api/v1/assignments/${assignmentId}/${kind}-otp/dev-code`).set(auth(token)).send({});
-  assert.equal(result.status,200,JSON.stringify(result.body));
-  assert.equal(result.body.data.development_only,true);
-  return result.body.data.code as string;
-}
-async function verifyCode(kind:'pickup'|'delivery',assignmentId:string,token:string,code:string){
-  return request(app).post(`/api/v1/assignments/${assignmentId}/${kind}-otp/verify`).set(auth(token)).send({code});
-}
-
 before(async()=>{
   await bootstrapPool.query(`CREATE SCHEMA ${schema}`);
   const dir=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../../database/migrations');
@@ -77,7 +67,7 @@ before(async()=>{
 
 after(async()=>{await pool.end();await bootstrapPool.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`);await bootstrapPool.end();});
 
-test('volunteer assistance, OTP verification, authorization, concurrency, rollback, and delivered quantities persist correctly',async()=>{
+test('volunteer assistance, pickup and delivery confirmation, authorization, concurrency, rollback, and quantities persist correctly',async()=>{
   const donation=await request(app).post('/api/v1/donations').set(auth(donorToken)).send(food());
   assert.equal(donation.status,201,JSON.stringify(donation.body));
   const donationId=donation.body.data.donation.id as string;
@@ -116,44 +106,25 @@ test('volunteer assistance, OTP verification, authorization, concurrency, rollba
   const assignedId=attempts[0].status===200?volunteerOneId:volunteerTwoId;
   const loserToken=attempts[0].status===409?volunteerOneToken:volunteerTwoToken;
   assert.equal((await request(app).get(`/api/v1/assignments/${assignmentId}`).set(auth(loserToken))).status,403);
-  const acceptedAssignment=await pool.query('SELECT status,volunteer_user_id,pickup_otp_hash,pickup_otp_expires_at FROM reservation_assignments WHERE id=$1',[assignmentId]);
+  const acceptedAssignment=await pool.query('SELECT status,volunteer_user_id FROM reservation_assignments WHERE id=$1',[assignmentId]);
   assert.equal(acceptedAssignment.rows[0].status,'accepted');assert.equal(acceptedAssignment.rows[0].volunteer_user_id,assignedId);
-  assert.ok(acceptedAssignment.rows[0].pickup_otp_hash);assert.equal(typeof acceptedAssignment.rows[0].pickup_otp_hash,'string');
-
-  assert.equal((await request(app).post(`/api/v1/assignments/${assignmentId}/delivery-otp/dev-code`).set(auth(ngoToken)).send({})).status,409);
-  assert.equal((await request(app).post(`/api/v1/assignments/${assignmentId}/pickup-otp/dev-code`).set(auth(otherDonorToken)).send({})).status,403);
-  await pool.query('UPDATE reservation_assignments SET pickup_otp_expires_at=NOW()-INTERVAL \'1 minute\' WHERE id=$1',[assignmentId]);
-  assert.equal((await verifyCode('pickup',assignmentId,assignedToken,'000000')).status,410);
-  const pickupCode=await issueCode('pickup',assignmentId,donorToken);
-  const pickupHash=await pool.query('SELECT pickup_otp_hash FROM reservation_assignments WHERE id=$1',[assignmentId]);
-  assert.notEqual(pickupHash.rows[0].pickup_otp_hash,pickupCode);
-  assert.equal(pickupHash.rows[0].pickup_otp_hash,createHmac('sha256',jwtSecret).update(`${assignmentId}:pickup:${pickupCode}`).digest('hex'));
-  for(let i=0;i<5;i++) assert.equal((await verifyCode('pickup',assignmentId,assignedToken,'999999')).status,400);
-  assert.equal((await verifyCode('pickup',assignmentId,assignedToken,'999999')).status,429);
-  const renewedPickupCode=await issueCode('pickup',assignmentId,donorToken);
-  const pickup=await verifyCode('pickup',assignmentId,assignedToken,renewedPickupCode);
+  assert.equal((await request(app).post(`/api/v1/assignments/${assignmentId}/pickup`).set(auth(loserToken)).send({})).status,403);
+  const pickup=await request(app).post(`/api/v1/assignments/${assignmentId}/pickup`).set(auth(assignedToken)).send({});
   assert.equal(pickup.status,200,JSON.stringify(pickup.body));assert.equal(pickup.body.data.assignment.status,'picked_up');
-  assert.equal((await verifyCode('pickup',assignmentId,assignedToken,renewedPickupCode)).status,409);
-  assert.equal((await request(app).post(`/api/v1/assignments/${assignmentId}/delivery-otp/dev-code`).set(auth(otherNgoToken)).send({})).status,403);
+  assert.equal((await request(app).post(`/api/v1/assignments/${assignmentId}/pickup`).set(auth(assignedToken)).send({})).status,409);
+  assert.equal((await request(app).post(`/api/v1/assignments/${assignmentId}/delivery`).set(auth(ngoToken)).send({})).status,403);
   assert.equal((await request(app).get('/api/v1/volunteers/assignments/mine?status=active').set(auth(assignedToken))).body.data.assignments[0].status,'picked_up');
 
-  const deliveryCode=await issueCode('delivery',assignmentId,ngoToken);
-  const deliveryHash=await pool.query('SELECT delivery_otp_hash FROM reservation_assignments WHERE id=$1',[assignmentId]);
-  assert.ok(deliveryHash.rows[0].delivery_otp_hash);assert.notEqual(deliveryHash.rows[0].delivery_otp_hash,pickupHash.rows[0].pickup_otp_hash);
-  assert.equal((await verifyCode('delivery',assignmentId,assignedToken,'123456')).status,400);
-  await pool.query('UPDATE reservation_assignments SET delivery_otp_expires_at=NOW()-INTERVAL \'1 minute\' WHERE id=$1',[assignmentId]);
-  assert.equal((await verifyCode('delivery',assignmentId,assignedToken,deliveryCode)).status,410);
-  const renewedDeliveryCode=await issueCode('delivery',assignmentId,ngoToken);
   await pool.query('ALTER TABLE donations ADD CONSTRAINT phase4_force_delivery_rollback CHECK (quantity_delivered=0) NOT VALID');
-  const failedDelivery=await verifyCode('delivery',assignmentId,assignedToken,renewedDeliveryCode);
+  const failedDelivery=await request(app).post(`/api/v1/assignments/${assignmentId}/delivery`).set(auth(assignedToken)).send({});
   assert.equal(failedDelivery.status,500);
   await pool.query('ALTER TABLE donations DROP CONSTRAINT phase4_force_delivery_rollback');
   const rollbackState=await pool.query(`SELECT a.status AS assignment_status,r.status AS reservation_status,d.quantity_delivered
     FROM reservation_assignments a JOIN reservations r ON r.id=a.reservation_id JOIN donations d ON d.id=r.donation_id WHERE a.id=$1`,[assignmentId]);
   assert.equal(rollbackState.rows[0].assignment_status,'picked_up');assert.equal(rollbackState.rows[0].reservation_status,'picked_up');assert.equal(Number(rollbackState.rows[0].quantity_delivered),0);
-  const delivery=await verifyCode('delivery',assignmentId,assignedToken,renewedDeliveryCode);
+  const delivery=await request(app).post(`/api/v1/assignments/${assignmentId}/delivery`).set(auth(assignedToken)).send({});
   assert.equal(delivery.status,200,JSON.stringify(delivery.body));assert.equal(delivery.body.data.assignment.status,'delivered');
-  assert.equal((await verifyCode('delivery',assignmentId,assignedToken,renewedDeliveryCode)).status,409);
+  assert.equal((await request(app).post(`/api/v1/assignments/${assignmentId}/delivery`).set(auth(assignedToken)).send({})).status,409);
   const final=await pool.query(`SELECT a.status AS assignment_status,r.status AS reservation_status,d.quantity_delivered
     FROM reservation_assignments a JOIN reservations r ON r.id=a.reservation_id JOIN donations d ON d.id=r.donation_id WHERE a.id=$1`,[assignmentId]);
   assert.equal(final.rows[0].assignment_status,'delivered');assert.equal(final.rows[0].reservation_status,'delivered');assert.equal(Number(final.rows[0].quantity_delivered),4);
@@ -166,10 +137,9 @@ test('volunteer assistance, OTP verification, authorization, concurrency, rollba
   const nextVolunteer=await request(app).post(`/api/v1/assignments/${secondAssignment.body.data.assignment.id}/accept`).set(auth(assignedToken)).send({});
   assert.equal(nextVolunteer.status,200,JSON.stringify(nextVolunteer.body));
   const secondId=secondAssignment.body.data.assignment.id as string;
-  const secondPickup=await verifyCode('pickup',secondId,assignedToken,await issueCode('pickup',secondId,donorToken));
+  const secondPickup=await request(app).post(`/api/v1/assignments/${secondId}/pickup`).set(auth(assignedToken)).send({});
   assert.equal(secondPickup.status,200);
-  const secondDeliveryCode=await issueCode('delivery',secondId,otherNgoToken);
-  assert.equal((await verifyCode('delivery',secondId,assignedToken,secondDeliveryCode)).status,200);
+  assert.equal((await request(app).post(`/api/v1/assignments/${secondId}/delivery`).set(auth(assignedToken)).send({})).status,200);
   const delivered=await pool.query('SELECT quantity_delivered FROM donations WHERE id=$1',[donationId]);
   assert.equal(Number(delivered.rows[0].quantity_delivered),7);
   assert.equal((await request(app).get('/api/v1/volunteers/assignments/mine?status=completed').set(auth(assignedToken))).body.data.assignments.length,2);

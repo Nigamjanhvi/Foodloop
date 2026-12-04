@@ -1,6 +1,4 @@
-import { createCipheriv, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { Router } from 'express';
-import rateLimit from 'express-rate-limit';
 import type { Pool, PoolClient } from 'pg';
 import { z } from 'zod';
 import { createAuthenticate, requireRoles } from '../auth/middleware.js';
@@ -13,11 +11,10 @@ const profilePatchSchema = z.object({
   pincode: z.string().trim().regex(/^\d{5,10}$/).optional(),
   is_available: z.boolean().optional(),
 }).refine((value) => Object.keys(value).length > 0, 'Provide at least one profile field to update.');
-const otpSchema = z.object({ code: z.string().regex(/^\d{6}$/, 'Enter the six-digit code.') });
 const historyQuerySchema = z.object({ status: z.enum(['all', 'active', 'completed', 'offered', 'accepted', 'picked_up', 'delivered', 'cancelled', 'rejected']).default('all') });
 
 const safeAssignmentColumns = `a.id, a.reservation_id, a.volunteer_user_id, a.status, a.offered_at,
-  a.accepted_at, a.pickup_verified_at, a.delivery_verified_at, a.created_at, a.updated_at,
+  a.accepted_at, a.picked_up_at, a.delivered_at, a.created_at, a.updated_at,
   r.quantity AS reserved_quantity, r.status AS reservation_status,
   d.id AS donation_id, d.food_name, d.category, d.quantity_total, d.unit, d.pickup_address,
   d.city AS pickup_city, d.locality AS pickup_locality, d.pincode AS pickup_pincode,
@@ -43,10 +40,6 @@ const assignmentJoins = `FROM reservation_assignments a
 export function createAssignmentRouter(pool: Pool, jwtSecret: string) {
   const router = Router();
   router.use(createAuthenticate(pool, jwtSecret));
-  const otpLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 20, keyGenerator: (request) => request.auth?.id ?? 'unauthenticated', standardHeaders: 'draft-8', legacyHeaders: false,
-    message: { error: { code: 'OTP_RATE_LIMITED', message: 'Too many code verification attempts. Try again later.' } } });
-  const developmentCodeLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 4, keyGenerator: (request) => request.auth?.id ?? 'unauthenticated', standardHeaders: 'draft-8', legacyHeaders: false,
-    message: { error: { code: 'OTP_ISSUE_RATE_LIMITED', message: 'Too many development code requests. Try again later.' } } });
 
   router.get('/volunteers/me', requireRoles('volunteer'), async (request, response, next) => {
     try {
@@ -182,10 +175,9 @@ export function createAssignmentRouter(pool: Pool, jwtSecret: string) {
         if (busy.rowCount) throw new ApiError(409, 'VOLUNTEER_BUSY', 'Complete or cancel your active assignment before accepting another.');
         await client.query(`UPDATE reservation_assignments SET status='cancelled',updated_at=NOW()
           WHERE reservation_id=$1 AND id<>$2 AND status='offered'`, [reservationId, id]);
-        const code = generateOtp();
         const updated = await client.query(`UPDATE reservation_assignments SET status='accepted',volunteer_user_id=$1,
-          accepted_at=NOW(),pickup_otp_hash=$2,pickup_otp_expires_at=NOW()+INTERVAL '10 minutes',pickup_attempt_count=0,updated_at=NOW()
-          WHERE id=$3 RETURNING id,status,accepted_at`, [request.auth!.id, hashOtp(jwtSecret,id,'pickup',code), id]);
+          accepted_at=NOW(),updated_at=NOW()
+          WHERE id=$2 RETURNING id,status,accepted_at`, [request.auth!.id, id]);
         return updated.rows[0];
       });
       response.json({ data: { assignment: result } });
@@ -227,54 +219,25 @@ export function createAssignmentRouter(pool: Pool, jwtSecret: string) {
             ? Boolean((await client.query('SELECT 1 FROM reservations r JOIN donations d ON d.id=r.donation_id JOIN organizations o ON o.id=d.donor_organization_id WHERE r.id=$1 AND o.owner_user_id=$2',[reservationId,request.auth!.id])).rowCount)
             : request.auth!.role === 'volunteer' && row.volunteer_user_id === request.auth!.id;
         if (!allowed) throw new ApiError(403, 'FORBIDDEN', 'You cannot cancel this assignment.');
-        const updated = await client.query(`UPDATE reservation_assignments SET status='cancelled',pickup_otp_hash=NULL,
-          delivery_otp_hash=NULL,updated_at=NOW() WHERE id=$1 RETURNING id,status,volunteer_user_id`, [id]);
+        const updated = await client.query(`UPDATE reservation_assignments SET status='cancelled',updated_at=NOW()
+          WHERE id=$1 RETURNING id,status,volunteer_user_id`, [id]);
         return updated.rows[0];
       });
       response.json({ data: { assignment: result } });
     } catch (error) { next(error); }
   });
 
-  router.post('/assignments/:id/pickup-otp/dev-code', developmentCodeLimiter, requireRoles('donor'), async (request, response, next) => {
+  router.post('/assignments/:id/pickup', requireRoles('volunteer'), async (request, response, next) => {
     try {
-      assertDevelopmentCodeAllowed();
-      const id = parseId(request.params.id);
-      const assignment = await issueDevelopmentOtp(pool, jwtSecret, id, request.auth!.id, 'pickup');
-      response.json({ data: { assignment, code: assignment.code, development_only: true, expires_at: assignment.expires_at } });
+      const assignment = await advanceAssignment(pool, parseId(request.params.id), request.auth!.id, 'pickup');
+      response.json({ data: { assignment } });
     } catch (error) { next(error); }
   });
 
-  router.post('/assignments/:id/delivery-otp/dev-code', developmentCodeLimiter, requireRoles('ngo'), async (request, response, next) => {
+  router.post('/assignments/:id/delivery', requireRoles('volunteer'), async (request, response, next) => {
     try {
-      assertDevelopmentCodeAllowed();
-      const id = parseId(request.params.id);
-      const assignment = await issueDevelopmentOtp(pool, jwtSecret, id, request.auth!.id, 'delivery');
-      response.json({ data: { assignment, code: assignment.code, development_only: true, expires_at: assignment.expires_at } });
-    } catch (error) { next(error); }
-  });
-
-  router.post('/assignments/:id/pickup-otp/issue', developmentCodeLimiter, requireRoles('donor'), async (request,response,next)=>{
-    try{const result=await issueOtp(pool,jwtSecret,parseId(request.params.id),request.auth!.id,'pickup');response.json({data:result});}catch(error){next(error);}
-  });
-  router.post('/assignments/:id/delivery-otp/issue', developmentCodeLimiter, requireRoles('ngo'), async (request,response,next)=>{
-    try{const result=await issueOtp(pool,jwtSecret,parseId(request.params.id),request.auth!.id,'delivery');response.json({data:result});}catch(error){next(error);}
-  });
-
-  router.post('/assignments/:id/pickup-otp/verify', otpLimiter, requireRoles('volunteer'), async (request, response, next) => {
-    try {
-      const id = parseId(request.params.id); const { code } = otpSchema.parse(request.body);
-      const outcome = await verifyOtp(pool, jwtSecret, id, request.auth!.id, code, 'pickup');
-      if (outcome.error) throw new ApiError(outcome.error.status, outcome.error.code, outcome.error.message);
-      response.json({ data: { assignment: outcome.assignment } });
-    } catch (error) { next(error); }
-  });
-
-  router.post('/assignments/:id/delivery-otp/verify', otpLimiter, requireRoles('volunteer'), async (request, response, next) => {
-    try {
-      const id = parseId(request.params.id); const { code } = otpSchema.parse(request.body);
-      const outcome = await verifyOtp(pool, jwtSecret, id, request.auth!.id, code, 'delivery');
-      if (outcome.error) throw new ApiError(outcome.error.status, outcome.error.code, outcome.error.message);
-      response.json({ data: { assignment: outcome.assignment } });
+      const assignment = await advanceAssignment(pool, parseId(request.params.id), request.auth!.id, 'delivery');
+      response.json({ data: { assignment } });
     } catch (error) { next(error); }
   });
 
@@ -330,110 +293,37 @@ async function volunteerProfile(db: Pool | PoolClient, userId: string) {
   return result.rows[0];
 }
 
-async function issueDevelopmentOtp(pool: Pool, secret: string, id: string, userId: string, kind: 'pickup' | 'delivery') {
-  return withTransaction(pool, async (client) => {
-    const result = await client.query(`SELECT a.*,r.recipient_organization_id,d.donor_organization_id
-      FROM reservation_assignments a JOIN reservations r ON r.id=a.reservation_id
-      JOIN donations d ON d.id=r.donation_id WHERE a.id=$1 FOR UPDATE OF a`, [id]);
-    if (!result.rowCount) throw new ApiError(404, 'ASSIGNMENT_NOT_FOUND', 'Assignment was not found.');
-    const row = result.rows[0];
-    const orgType = kind === 'pickup' ? 'donor' : 'recipient';
-    const ownerId = kind === 'pickup' ? row.donor_organization_id : row.recipient_organization_id;
-    const organization = await client.query('SELECT owner_user_id,verification_status FROM organizations WHERE id=$1', [ownerId]);
-    if (organization.rows[0]?.owner_user_id !== userId) throw new ApiError(403, 'FORBIDDEN', 'Only the associated organization can issue this development code.');
-    if (organization.rows[0].verification_status !== 'verified') throw new ApiError(403, 'ORGANIZATION_NOT_VERIFIED', 'Organization verification is required.');
-    if ((kind === 'pickup' && row.status !== 'accepted') || (kind === 'delivery' && row.status !== 'picked_up')) throw new ApiError(409, 'INVALID_ASSIGNMENT_STATE', `A ${kind} code is unavailable at this assignment stage.`);
-    const code = generateOtp(); const expiresAt = new Date(Date.now()+10*60_000);
-    const hash = hashOtp(secret,id,kind,code);
-    const hashColumn = kind === 'pickup' ? 'pickup_otp_hash' : 'delivery_otp_hash';
-    const expiryColumn = kind === 'pickup' ? 'pickup_otp_expires_at' : 'delivery_otp_expires_at';
-    const attemptsColumn = kind === 'pickup' ? 'pickup_attempt_count' : 'delivery_attempt_count';
-    await client.query(`UPDATE reservation_assignments SET ${hashColumn}=$1,${expiryColumn}=$2,${attemptsColumn}=0,updated_at=NOW() WHERE id=$3`, [hash,expiresAt,id]);
-    return { id, code, expires_at: expiresAt.toISOString(), development_only: true, recipient: orgType };
-  });
-}
-
-async function issueOtp(pool:Pool,secret:string,id:string,userId:string,kind:'pickup'|'delivery'){
-  const key=Buffer.from(process.env.NOTIFICATION_ENCRYPTION_KEY??'','base64');
-  if(key.length!==32)throw new ApiError(503,'OTP_EMAIL_NOT_CONFIGURED','Secure OTP email delivery is not configured. Contact the administrator.');
-  const client=await pool.connect();
-  try{
-    await client.query('BEGIN');
-    const result=await client.query(`SELECT a.*,r.recipient_organization_id,d.donor_organization_id,d.food_name,
-      v.email AS volunteer_email,v.is_active AS volunteer_active
-      FROM reservation_assignments a JOIN reservations r ON r.id=a.reservation_id
-      JOIN donations d ON d.id=r.donation_id LEFT JOIN users v ON v.id=a.volunteer_user_id
-      WHERE a.id=$1 FOR UPDATE OF a`,[id]);
-    if(!result.rowCount)throw new ApiError(404,'ASSIGNMENT_NOT_FOUND','Assignment was not found.');
-    const row=result.rows[0];const organizationId=kind==='pickup'?row.donor_organization_id:row.recipient_organization_id;
-    const organization=await client.query('SELECT owner_user_id,verification_status FROM organizations WHERE id=$1',[organizationId]);
-    if(organization.rows[0]?.owner_user_id!==userId)throw new ApiError(403,'FORBIDDEN','Only the associated organization can issue this code.');
-    if(organization.rows[0].verification_status!=='verified')throw new ApiError(403,'ORGANIZATION_NOT_VERIFIED','Organization verification is required.');
-    if((kind==='pickup'&&row.status!=='accepted')||(kind==='delivery'&&row.status!=='picked_up'))throw new ApiError(409,'INVALID_ASSIGNMENT_STATE',`A ${kind} code is unavailable at this assignment stage.`);
-    if(!row.volunteer_user_id||!row.volunteer_active||!row.volunteer_email)throw new ApiError(409,'VOLUNTEER_NOT_ASSIGNED','An active assigned volunteer is required before sending a code.');
-    const code=generateOtp();const expiresAt=new Date(Date.now()+10*60_000);
-    const hashColumn=kind==='pickup'?'pickup_otp_hash':'delivery_otp_hash';const expiryColumn=kind==='pickup'?'pickup_otp_expires_at':'delivery_otp_expires_at';const attemptsColumn=kind==='pickup'?'pickup_attempt_count':'delivery_attempt_count';
-    await client.query(`UPDATE reservation_assignments SET ${hashColumn}=$1,${expiryColumn}=$2,${attemptsColumn}=0,updated_at=NOW() WHERE id=$3`,[hashOtp(secret,id,kind,code),expiresAt,id]);
-    const iv=randomBytes(12);const cipher=createCipheriv('aes-256-gcm',key,iv);const clear=Buffer.from(JSON.stringify({subject:`FoodLoop ${kind} verification code`,text:`Your ${kind} verification code for ${row.food_name} is ${code}. It expires in 10 minutes. Do not share it with anyone except the authorized FoodLoop volunteer at handoff.`}));
-    const ciphertext=Buffer.concat([cipher.update(clear),cipher.final()]);const protectedPayload={algorithm:'aes-256-gcm',iv:iv.toString('base64'),auth_tag:cipher.getAuthTag().toString('base64'),ciphertext:ciphertext.toString('base64')};
-    await client.query(`INSERT INTO notification_queue(recipient_email,recipient_user_id,event_type,subject,body,delivery_payload,status,attempts,max_attempts,next_attempt_at,updated_at,idempotency_key)
-      VALUES($1,$2,$3,$4,'',$5::jsonb,'pending',0,$6,NOW(),NOW(),$7)`,[row.volunteer_email,row.volunteer_user_id,`otp.${kind}`,`FoodLoop ${kind} verification code`,JSON.stringify(protectedPayload),Number(process.env.NOTIFICATION_MAX_ATTEMPTS??8),`otp:${id}:${kind}:${expiresAt.getTime()}`]);
-    await client.query('COMMIT');
-    return {assignment:{id,status:row.status,expires_at:expiresAt.toISOString()},delivery:'email_queued',development_only:false};
-  }catch(error){await client.query('ROLLBACK').catch(()=>undefined);throw error;}finally{client.release();}
-}
-
-type VerifyOutcome = { error?: { status: number; code: string; message: string }; assignment?: Record<string, unknown> };
-async function verifyOtp(pool: Pool, secret: string, id: string, userId: string, code: string, kind: 'pickup' | 'delivery'): Promise<VerifyOutcome> {
+async function advanceAssignment(pool: Pool, id: string, userId: string, kind: 'pickup' | 'delivery') {
   return withTransaction(pool, async (client) => {
     const found = await client.query('SELECT reservation_id FROM reservation_assignments WHERE id=$1', [id]);
     if (!found.rowCount) throw new ApiError(404, 'ASSIGNMENT_NOT_FOUND', 'Assignment was not found.');
     const reservationId = found.rows[0].reservation_id as string;
     const reservation = await client.query('SELECT id,status,donation_id FROM reservations WHERE id=$1 FOR UPDATE', [reservationId]);
     const locked = await client.query('SELECT * FROM reservation_assignments WHERE id=$1 FOR UPDATE', [id]);
+    if (!reservation.rowCount || !locked.rowCount) throw new ApiError(404, 'ASSIGNMENT_NOT_FOUND', 'Assignment was not found.');
     const row = locked.rows[0];
-    if (row.volunteer_user_id !== userId) throw new ApiError(403, 'FORBIDDEN', 'Only the assigned volunteer can verify this code.');
-    const requiredAssignmentStatus = kind === 'pickup' ? 'accepted' : 'picked_up';
-    const requiredReservationStatus = kind === 'pickup' ? ['accepted','approved'] : ['picked_up'];
-    if (row.status !== requiredAssignmentStatus || !requiredReservationStatus.includes(reservation.rows[0].status)) throw new ApiError(409, 'INVALID_ASSIGNMENT_STATE', `${kind === 'pickup' ? 'Pickup' : 'Delivery'} verification is not available at this stage.`);
-    const hashColumn = kind === 'pickup' ? 'pickup_otp_hash' : 'delivery_otp_hash';
-    const expiryColumn = kind === 'pickup' ? 'pickup_otp_expires_at' : 'delivery_otp_expires_at';
-    const attemptsColumn = kind === 'pickup' ? 'pickup_attempt_count' : 'delivery_attempt_count';
-    const hash = row[hashColumn] as string | null; const expiry = row[expiryColumn] as Date | null; const attempts = Number(row[attemptsColumn]);
-    if (!hash || !expiry) return { error: { status: 409, code: 'OTP_NOT_ISSUED', message: 'Ask the authorized organization to issue a fresh development code.' } };
-    if (attempts >= 5) return { error: { status: 429, code: 'OTP_ATTEMPTS_EXCEEDED', message: 'The maximum code attempts were reached. Ask the authorized organization to issue a new code.' } };
-    if (new Date(expiry) <= new Date()) return { error: { status: 410, code: 'OTP_EXPIRED', message: 'This code expired. Ask the authorized organization to issue a new one.' } };
-    const candidate = Buffer.from(hashOtp(secret,id,kind,code),'hex'); const expected = Buffer.from(hash,'hex');
-    if (candidate.length !== expected.length || !timingSafeEqual(candidate,expected)) {
-      await client.query(`UPDATE reservation_assignments SET ${attemptsColumn}=${attemptsColumn}+1,updated_at=NOW() WHERE id=$1`, [id]);
-      return { error: { status: 400, code: 'OTP_INCORRECT', message: 'That code is incorrect.' } };
-    }
+    if (row.volunteer_user_id !== userId) throw new ApiError(403, 'FORBIDDEN', 'Only the assigned volunteer can update this task.');
+
     if (kind === 'pickup') {
-      const deliveryCode = generateOtp();
-      await client.query(`UPDATE reservation_assignments SET status='picked_up',pickup_verified_at=NOW(),pickup_otp_hash=NULL,
-        delivery_otp_hash=$1,delivery_otp_expires_at=NOW()+INTERVAL '10 minutes',delivery_attempt_count=0,updated_at=NOW() WHERE id=$2`,
-      [hashOtp(secret,id,'delivery',deliveryCode),id]);
-      await client.query(`UPDATE reservations SET status='picked_up',updated_at=NOW() WHERE id=$1`,[reservationId]);
+      if (row.status !== 'accepted' || !['accepted', 'approved'].includes(reservation.rows[0].status)) {
+        throw new ApiError(409, 'INVALID_ASSIGNMENT_STATE', 'Pickup confirmation is not available at this stage.');
+      }
+      await client.query("UPDATE reservation_assignments SET status='picked_up',picked_up_at=NOW(),updated_at=NOW() WHERE id=$1", [id]);
+      await client.query("UPDATE reservations SET status='picked_up',updated_at=NOW() WHERE id=$1", [reservationId]);
     } else {
-      await client.query('SELECT id FROM donations WHERE id=$1 FOR UPDATE',[reservation.rows[0].donation_id]);
-      await client.query(`UPDATE reservation_assignments SET status='delivered',delivery_verified_at=NOW(),delivery_otp_hash=NULL,updated_at=NOW() WHERE id=$1`,[id]);
-      await client.query(`UPDATE reservations SET status='delivered',updated_at=NOW() WHERE id=$1`,[reservationId]);
-      await client.query(`UPDATE donations d SET quantity_delivered=d.quantity_delivered+r.quantity,
-        status=CASE WHEN d.quantity_delivered+r.quantity >= d.quantity_total THEN 'completed' ELSE d.status END,
-        updated_at=NOW() FROM reservations r WHERE r.id=$1 AND d.id=r.donation_id`,[reservationId]);
+      if (row.status !== 'picked_up' || reservation.rows[0].status !== 'picked_up') {
+        throw new ApiError(409, 'INVALID_ASSIGNMENT_STATE', 'Delivery confirmation is not available at this stage.');
+      }
+      await client.query('SELECT id FROM donations WHERE id=$1 FOR UPDATE', [reservation.rows[0].donation_id]);
+      await client.query("UPDATE reservation_assignments SET status='delivered',delivered_at=NOW(),updated_at=NOW() WHERE id=$1", [id]);
+      await client.query("UPDATE reservations SET status='delivered',updated_at=NOW() WHERE id=$1", [reservationId]);
+      await client.query("UPDATE donations d SET quantity_delivered=d.quantity_delivered+r.quantity,status=CASE WHEN d.quantity_delivered+r.quantity>=d.quantity_total THEN 'completed' ELSE d.status END,updated_at=NOW() FROM reservations r WHERE r.id=$1 AND d.id=r.donation_id", [reservationId]);
     }
-    const updated = await client.query('SELECT id,reservation_id,volunteer_user_id,status,pickup_verified_at,delivery_verified_at,updated_at FROM reservation_assignments WHERE id=$1',[id]);
-    return { assignment: updated.rows[0] };
+    const updated = await client.query('SELECT id,reservation_id,volunteer_user_id,status,picked_up_at,delivered_at,updated_at FROM reservation_assignments WHERE id=$1', [id]);
+    return updated.rows[0];
   });
 }
 
-function assertDevelopmentCodeAllowed() {
-  if (process.env.NODE_ENV === 'production') throw new ApiError(404, 'NOT_FOUND', 'Development code issuance is not available.');
-}
-function generateOtp() { return randomInt(0,1_000_000).toString().padStart(6,'0'); }
-function hashOtp(secret: string,id: string,kind: 'pickup'|'delivery',code: string) {
-  return createHmac('sha256',secret).update(`${id}:${kind}:${code}`).digest('hex');
-}
 function parseId(value: string | string[]) {
   const parsed=uuidSchema.safeParse(Array.isArray(value)?value[0]:value);
   if (!parsed.success) throw new ApiError(400,'VALIDATION_ERROR','Record id must be a valid UUID.');

@@ -121,7 +121,6 @@ Set these values:
 | `JWT_SECRET`, `JWT_EXPIRES_IN` | Backend JWT signing secret (at least 32 bytes) and token lifetime. The secret stays server-side. |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `SMTP_MESSAGE_DOMAIN` | Nodemailer SMTP connection and message identity. `SMTP_USER` and `SMTP_PASSWORD` may be empty only for a relay that does not require authentication. The worker will not become healthy if SMTP verification fails. |
 | `NOTIFICATION_POLL_MS`, `NOTIFICATION_MAX_ATTEMPTS`, `NOTIFICATION_RETRY_BASE_MS` | Existing worker poll/retry settings. |
-| `NOTIFICATION_ENCRYPTION_KEY` | Base64 encoding of exactly 32 random bytes; encrypts emailed pickup/delivery OTP payloads. Keep it stable across restarts and backups. |
 | `ADMIN_NOTIFICATION_EMAIL` | Optional address used by the application for admin notification behavior. |
 
 Compose sets `NODE_ENV=production` and `PORT=4000`, and constructs `DATABASE_URL` from the three `POSTGRES_*` values; do not set a host-facing database URL. The backend also accepts optional `DB_POOL_MAX` (default `10`), but this production Compose file leaves the default. `SMTP_TEST_TRANSPORT` is test-only and is intentionally not configured.
@@ -154,6 +153,18 @@ fi
 ```
 
 The script hashes the password with bcrypt. It creates an admin only if the email is not already registered; it refuses to promote a non-admin account. For an existing admin without a phone, it requires the matching existing password before adding a phone; an admin with a phone is rejected without changes. Do not rerun after a successful seed: confirm the new admin can sign in. The command suppresses the script's success line so the admin email is not echoed. Do not enable shell tracing while values are loaded or print the process environment. The `ADMIN_*` values are not stored in `.env.production` and do not remain in the shell after this command.
+
+### Reset an existing administrator password
+
+After deploying a release that includes `db:reset-admin-password`, run this from an interactive EC2 SSH terminal. The script accepts passwords from 6 to 128 characters with no character-type requirements. It verifies that the email belongs to an admin, asks for the password twice, and requires the literal confirmation `RESET` before changing only that account's bcrypt password hash:
+
+```bash
+cd /opt/foodloop
+docker compose --env-file config/.env.production -f compose.prod.yml \
+  run --rm --no-deps backend npm run db:reset-admin-password
+```
+
+Do not add `-T` to this command: the script reads the password without echoing it and requires an interactive terminal. If it reports that the admin account does not exist, use the initial admin bootstrap procedure above. If the email belongs to a non-admin account, choose a separate administrator email; the seed and reset tools do not promote accounts.
 
 ## Build and push from Windows PowerShell
 
@@ -303,6 +314,8 @@ docker compose --env-file config/.env.production -f compose.prod.yml ps
 ```
 
 The explicit Compose project name and volume names are independent of the current directory and release tag. This rollback leaves `foodloop_pgdata_prod`, `foodloop_caddy_data`, and `foodloop_caddy_config` intact. Do **not** run `docker compose down -v`, `docker volume prune`, or manually remove any of these volumes during rollback. The application runs forward SQL migrations at startup; inspect each migration for backward compatibility before rolling old code against a newer schema. A database restore is a separate recovery operation and should be planned from the saved backup, not improvised during an image rollback.
+
+Migration 009 removes legacy handoff-code hashes and queued code emails, drops their unused columns, and renames existing pickup/delivery timestamps as milestone timestamps. It preserves assignment and delivery history. Back up the production database before deploying the release that applies this migration. Remove the obsolete `NOTIFICATION_ENCRYPTION_KEY` line from the private `.env.production` file; the current app no longer reads or passes that setting.
 
 ## Deployment prerequisites and remaining risks
 

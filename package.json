@@ -10,6 +10,7 @@
     "start": "npm run start --workspace backend",
     "db:migrate": "npm run db:migrate --workspace backend",
     "db:seed-admin": "npm run db:seed-admin --workspace backend",
+    "db:reset-admin-password": "npm run db:reset-admin-password --workspace backend",
     "notifications:worker": "npm run notifications:worker --workspace backend",
     "test": "npm run test --workspace backend"
   },

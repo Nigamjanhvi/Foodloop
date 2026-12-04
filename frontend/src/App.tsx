@@ -64,7 +64,7 @@ function AppRoutes() {
           <Route path="donations/:id" element={<DonationDetailsPage />} />
           <Route path="reservations" element={<AdminReservationManagementPage />} />
           <Route path="reservations/:id" element={<ReservationDetailsPage />} />
-          <Route path="tasks" element={<AdminComingSoonPage title="Volunteer task management" description="Manage assigned pickup and delivery tasks." features={['Volunteer assignments', 'Pickup progress', 'OTP delivery checks']} />} />
+          <Route path="tasks" element={<AdminComingSoonPage title="Volunteer task management" description="Manage assigned pickup and delivery tasks." features={['Volunteer assignments', 'Pickup progress', 'Pickup and delivery progress']} />} />
           <Route path="analytics" element={<AdminAnalyticsPage />} />
           <Route path="devops" element={<AdminComingSoonPage title="DevOps Control Center" description="No CI/CD, AWS, Docker health, or Nagios integration is connected yet." features={['Pipeline status', 'Deployment version', 'Host and service monitoring']} />} />
           <Route path="settings" element={<AdminComingSoonPage title="Platform settings" description="Administrative settings are not implemented yet." features={['Platform configuration', 'Account preferences']} />} />

@@ -1,4 +1,4 @@
-﻿# FoodLoop
+# FoodLoop
 
 FoodLoop is a community food rescue app connecting verified food donors, recipient organizations, and local volunteers. It uses React, Express, PostgreSQL, and transactional database records for donations, reservations, pickup, delivery, notifications, and impact reporting.
 
@@ -7,8 +7,8 @@ FoodLoop is a community food rescue app connecting verified food donors, recipie
 - **Phase 1:** React 19, TypeScript, Vite, Express 5, PostgreSQL, migrations, local database Compose service, health endpoint.
 - **Phase 2:** bcrypt authentication, JWT sessions, donor/NGO/volunteer/admin roles, protected routes, organization registration and admin verification.
 - **Phase 3:** donation listings, saved service-area matching, reservations, status transitions, quantity locking, expiry processing, admin inspection.
-- **Phase 4:** volunteer profiles and availability, assignment offers, acceptance/rejection, hashed pickup and delivery OTPs, attempt limits, delivery records.
-- **Phase 5:** transactional notification records, SMTP worker and retry queue, encrypted OTP email payloads, in-app notification center, authenticated replayable SSE, admin notification operations, PostgreSQL analytics.
+- **Phase 4:** volunteer profiles and availability, assignment offers, acceptance/rejection, volunteer-recorded pickup and delivery milestones, delivery records.
+- **Phase 5:** transactional notification records, SMTP worker and retry queue, in-app notification center, authenticated replayable SSE, admin notification operations, PostgreSQL analytics.
 - **Phase 6:** Dockerfiles for frontend/backend, four-service Docker Compose stack, container networking, persistent PostgreSQL volume, application-managed migrations, and health checks.
 - **Phase 7:** Terraform configuration for a single EC2 host, VPC/public networking, restricted SSH, EC2 ECR-pull role, and frontend/backend ECR repositories. Provisioning is user-reported complete. The AMI is now pinned to the existing host AMI. A read-only plan on 2026-11-29 showed 0 add, 1 change, 0 destroy; the EC2 in-place action has no visible attribute-level diff and remains unexplained. No plan was applied.
 - **Phase 8:** Ansible configured and verified the reported Amazon Linux 2023 EC2 host with Docker Engine, Docker Compose V2, Docker log rotation, Docker group access, and FoodLoop deployment directories. The user confirms the Docker group permission issue was resolved by opening a fresh SSH session.
@@ -49,11 +49,11 @@ The API never waits for SMTP. It writes email jobs to the existing `notification
 
 SMTP delivery is at least once: if the worker crashes after an SMTP server accepts a message but before PostgreSQL records `sent`, a retry can send that email again. The queue keeps a stable `Message-ID` to help downstream systems identify a retry.
 
-Pickup and delivery OTP issuance has dedicated production endpoints. Those endpoints store only the existing HMAC verification hash and put the email copy in an AES-256-GCM protected queue payload. The worker removes the protected payload after successful delivery or when retries are exhausted. Plaintext codes are not returned by production endpoints or written to logs. The existing development-only code display remains available outside production.
+Volunteers record pickup and delivery directly from their assigned task page after each handoff. The API only allows the volunteer assigned to that task to record the next valid milestone, and saves each state transition with the reservation and delivered quantity in a single database transaction. Donors and NGOs can view the shared progress; no code issuance, code entry, or code email is used.
 
 ## Database
 
-The migration runner applies numbered SQL files under `database/migrations/` in order and records them in `schema_migrations`. Migrations 007 and 008 add notifications, user-scoped replay events, worker state, transactional business event hooks, and admin activity events. They preserve the existing queue and records. Do not edit an applied migration; add a higher numbered migration for schema changes.
+The migration runner applies numbered SQL files under `database/migrations/` in order and records them in `schema_migrations`. Migrations 007 and 008 add notifications, user-scoped replay events, worker state, transactional business event hooks, and admin activity events. Migration 009 removes old code-based handoff fields and queued code emails while preserving pickup/delivery history as milestones. Do not edit an applied migration; add a higher numbered migration for schema changes.
 
 ## Run all four containers (Windows PowerShell)
 
@@ -71,7 +71,7 @@ Open `http://localhost:5173` (or the host port selected by `FOODLOOP_FRONTEND_HO
 
 The backend waits for PostgreSQL's `pg_isready` health check, then runs the existing migration runner before starting Express. Migration files are not mounted into PostgreSQL's `docker-entrypoint-initdb.d`; this prevents its one-time initialization scripts from applying the same migrations separately from `schema_migrations`. Re-running the app checks migration records and applies only missing migrations. The existing `foodloop_pgdata` named volume is retained across container restarts. On this machine, the stack was built and run with API/frontend host ports 4001/5175 because existing local processes used 4000/5173. All four services reached healthy status; frontend, direct API health, and frontend-proxied API health returned HTTP 200. The backend reported that migrations were current. PostgreSQL was restarted without deleting its volume, and read-only row counts remained unchanged (users 6, organizations 4, donations 3, reservations 2, migrations 8). This verifies local startup, health, migrations, and persistence. It is not a full browser workflow or a real email delivery test; no screenshots were captured.
 
-The worker health check queries the latest worker record and requires a recent heartbeat, no stop timestamp, and no recorded worker error. A running container without configured/reachable SMTP is not reported healthy. Set SMTP values and `NOTIFICATION_ENCRYPTION_KEY` to enable and verify delivery.
+The worker health check queries the latest worker record and requires a recent heartbeat, no stop timestamp, and no recorded worker error. A running container without configured/reachable SMTP is not reported healthy. Set valid SMTP values to enable and verify email delivery.
 
 To stop containers while preserving the database:
 
@@ -103,11 +103,7 @@ FoodLoop's example host port is **5434**. Compose and `.env.example` default to 
 
 ### Configure SMTP and run the worker
 
-Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM` in the untracked `.env`. For OTP email, also set `NOTIFICATION_ENCRYPTION_KEY` to a base64 encoded 32-byte random key. Generate a key with:
-
-```powershell
-node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
-```
+Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM` in the untracked `.env` using the values supplied by your mail provider.
 
 Start the worker in a second terminal from the project root:
 
@@ -141,7 +137,7 @@ Admin-only analytics endpoints:
 - `GET /api/v1/analytics/reservations`
 - `GET /api/v1/analytics/delivery`
 
-Donation quantities stay grouped by unit. Delivered quantities come from reservation rows verified as delivered; pending or accepted quantities are not counted as delivered. Admin notification operations show actual queue counts, retry records, recent event aggregates, and the database-backed worker heartbeat. They do not expose email bodies, encryption material, or OTPs.
+Donation quantities stay grouped by unit. Delivered quantities come from reservation rows recorded as delivered; pending or accepted quantities are not counted as delivered. Admin notification operations show actual queue counts, retry records, recent event aggregates, and the database-backed worker heartbeat. They do not expose email bodies or SMTP credentials.
 
 ## Tests and builds
 
@@ -151,6 +147,6 @@ Run `npm.cmd test` for existing auth, donation, assignment, and Phase 5 PostgreS
 
 - The API, PostgreSQL, and notification worker are separate processes; start the worker to send email.
 - Live updates require a valid authenticated SSE connection and an available database. The UI shows connection state and falls back to normal API requests.
-- Production OTP email requires a configured encryption key and valid SMTP service. Phase 6 confirmed the worker container's health, but did not send a real message to an inbox.
+- Email delivery requires valid SMTP settings. Pickup and delivery progress does not depend on email delivery.
 - SMTP has an unavoidable send/record crash window; retries may produce a duplicate email, though queue records themselves are idempotent.
 - The user reports Phase 7 infrastructure and Phase 8 Ansible configuration are complete; this session did not independently refresh AWS state. Phase 9 deployment follow-ups remain. Phase 10 CI validation and ECR publishing are reported successful, while automated EC2 deployment remains incomplete. Phase 11 monitoring and Phase 12 final integration evidence/report remain pending. Root Docker Compose continues to support the local four-container stack. See [the Phase 9 deployment runbook](infra/deploy/README.md) for release refs, evidence boundaries, remaining checks, and safe rollback.

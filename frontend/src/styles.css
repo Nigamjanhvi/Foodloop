@@ -532,7 +532,7 @@ mark { display: inline; padding: 0 .12em .04em; color: var(--black); background:
 .assignment-detail-facts > div,.assignment-mini-grid > div { display: grid; gap: 3px; overflow-wrap: anywhere; }
 .assignment-detail-facts small,.assignment-mini-grid small { color: #4b5563; font-size: 11px; font-weight: 900; letter-spacing: .06em; text-transform: uppercase; }
 .assignment-detail-facts span,.assignment-mini-grid span { font-size: 13px; }
-.assignment-stops h2,.assignment-action-panel h2,.volunteer-otp-form h2 { margin: 0; font-size: 25px; }
+.assignment-stops h2,.assignment-action-panel h2 { margin: 0; font-size: 25px; }
 .assignment-stop { display: grid; gap: 4px; border-left: 5px solid var(--forest); padding: 4px 0 4px 12px; }
 .assignment-stop > span { font-size: 10px; font-weight: 900; letter-spacing: .1em; }
 .assignment-stop > small { font-size: 13px; }
@@ -543,18 +543,10 @@ mark { display: inline; padding: 0 .12em .04em; color: var(--black); background:
 .assignment-action-panel { background: var(--yellow); }
 .assignment-action-panel p { margin: 0; }
 .assignment-buttons { display: flex; flex-wrap: wrap; gap: 10px; }
-.volunteer-otp-form { background: var(--lilac); }
-.volunteer-otp-form > p,.volunteer-otp-form > small { margin: 0; }
-.otp-input { max-width: 250px; font-size: 22px; font-weight: 900; letter-spacing: .28em; text-align: center; }
-.volunteer-otp-form > .button { width: fit-content; }
 .assignment-cancel-button { width: fit-content; }
 .assignment-panel { background: #f8faf3; }
 .assignment-mini-grid { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; border-block: 2px solid var(--black); padding: 12px 0; }
 .assignment-hint { margin: 0; border-left: 4px solid var(--forest); padding: 8px 11px; background: var(--white); font-size: 14px; }
-.dev-otp-control { display: grid; justify-items: start; gap: 8px; border: 2px dashed var(--black); padding: 12px; background: var(--yellow); }
-.dev-otp-control > span { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 900; }
-.dev-otp-control > small { font-size: 12px; }
-.dev-code { border: 2px solid var(--black); padding: 6px 12px; background: var(--white); font-size: 25px; font-weight: 900; letter-spacing: .24em; }
 .availability-toggle { display: flex; align-items: center; gap: 11px; border: 2px solid var(--black); padding: 12px; background: var(--cream); cursor: pointer; }
 .availability-toggle input { width: 21px; height: 21px; accent-color: var(--forest); }
 .availability-toggle span { display: grid; }

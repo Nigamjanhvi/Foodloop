@@ -9,7 +9,7 @@ This document describes the implementation present in this repository. It does n
 
 ## 1. Project purpose
 
-FoodLoop connects local food donors with verified recipient organizations (NGOs) and volunteers who can help collect and deliver reserved food. The application supports registration and role-specific access, donation listings, reservations, volunteer assignment, pickup and delivery OTP verification, notifications, live page updates, and administrator oversight and analytics.
+FoodLoop connects local food donors with verified recipient organizations (NGOs) and volunteers who can help collect and deliver reserved food. The application supports registration and role-specific access, donation listings, reservations, volunteer assignment, volunteer-recorded pickup and delivery progress, notifications, live page updates, and administrator oversight and analytics.
 
 Food safety information in a listing is supplied by the donor. FoodLoop records those details; it does not independently certify food safety.
 
@@ -32,7 +32,7 @@ Foodloop/
 │   ├── Dockerfile            # Multi-stage backend and worker image
 │   ├── src/auth/             # Registration, login, JWT middleware, validation
 │   ├── src/donations/        # Donations, discovery, reservations, admin listing APIs
-│   ├── src/assignments/      # Volunteer profiles, assignments, OTP workflows
+│   ├── src/assignments/      # Volunteer profiles and assignment workflows
 │   ├── src/notifications/    # Notification APIs, SSE hub, email worker
 │   ├── src/db/               # PostgreSQL pool, migration and admin seed scripts
 │   └── test/                 # PostgreSQL-backed API and workflow tests
@@ -40,7 +40,7 @@ Foodloop/
 │   ├── auth/                 # Auth context, login, registration, protected routes
 │   ├── dashboard/            # Role dashboards, admin pages, analytics
 │   ├── donations/            # Donor and recipient donation/reservation screens
-│   ├── assignments/          # Volunteer task and OTP screens
+│   ├── assignments/          # Volunteer task and milestone screens
 │   ├── notifications/        # User notification center and admin queue monitor
 │   └── realtime/             # Authenticated SSE client and event hooks
 ├── frontend/Dockerfile       # Multi-stage local Compose build with Vite preview
@@ -87,20 +87,19 @@ Foodloop/
 - NGOs can reserve quantities and provide an optional message. Donors accept or reject requests; NGOs can cancel. Database transactions and row locks protect inventory from oversubscription.
 - Expired listings are handled by the existing API workflow. Admin can inspect donation and reservation records.
 
-### Phase 4 — Volunteer assignment and delivery verification
+### Phase 4 — Volunteer assignment and delivery milestones
 
 - Volunteers have a saved city, locality, pincode, and availability. They can update those fields and browse eligible open tasks, accept/reject offers, and view active, completed, and historical tasks.
 - An NGO may request volunteer assistance for an accepted reservation, subject to its state and pickup deadline. Eligible volunteers are matched against service location/availability.
-- Assignment state and verification timestamps are persisted. Donors and recipients can inspect assignment state with role-aware contact visibility.
-- Pickup and delivery verification use six-digit, expiring OTPs, HMAC-protected stored hashes, attempt limits, and role/ownership checks.
-- Development-only code-display endpoints are blocked in production. Production issue endpoints queue encrypted OTP email and do not return the OTP plaintext.
+- Assignment state and pickup/delivery milestone timestamps are persisted. Donors and recipients can inspect assignment state with role-aware contact visibility.
+- The assigned volunteer records pickup and delivery from the task page. Each transition is authorized by assignment ownership and committed with reservation and delivered-quantity updates.
 - Donation delivered quantities are reconciled from delivered reservation history by migration 006.
 
 ### Phase 5 — Notifications, live updates, and impact analytics
 
 - Database triggers write in-app notifications, scoped user events, and email jobs in the same transaction as the business change. Rolled-back actions do not leave notification records behind.
 - A separate Nodemailer worker claims queue records with `FOR UPDATE SKIP LOCKED`, records status/attempts/errors, retries with bounded exponential backoff, and recovers abandoned processing claims.
-- OTP email payloads use AES-256-GCM encryption at rest in the queue. The OTP verification hash remains separately protected. Queue monitor responses exclude email bodies and OTP material.
+- Email jobs contain ordinary transactional messages from database events. Pickup and delivery milestone actions do not create code emails.
 - Authenticated SSE streams send only the signed-in user’s events and support reconnect replay using `Last-Event-ID`. Browser code sends JWT in an Authorization header, not in the URL. Frontend pages refetch authoritative REST data when relevant events arrive.
 - Role dashboards show a live connection state and notification unread count. Donor, NGO, volunteer, and admin activity pages have notification views. Admin has queue/worker monitoring and actual database-backed analytics.
 - Analytics keep food quantities grouped by their unit and distinguish delivered quantity from merely offered or reserved quantities. They are computed from PostgreSQL records rather than fabricated monitoring status.
@@ -119,7 +118,7 @@ Foodloop/
 
 ### Phase status
 
-Phases 1–6 (application foundation, authentication, food donation and reservations, volunteer pickup/delivery verification, notifications and impact analytics, and local Docker Compose) are completed. Phase 7 (Terraform infrastructure) and Phase 8 (Ansible host configuration) are completed as described below. Phase 9 is deployed and responding on EC2, with user-supplied terminal evidence for healthy containers, database connectivity, backups, SSH, and HTTPS by Elastic IP. Production readiness is still incomplete: a real DNS name, SMTP verification, admin bootstrap, role workflows, secret rotation review, and further operational checks remain. Phase 10 CI validation and ECR publishing are reported successful. Automated EC2 deployment, Phase 11 monitoring, and Phase 12 final integration evidence/report remain pending.
+Phases 1–6 (application foundation, authentication, food donation and reservations, volunteer pickup/delivery milestone tracking, notifications and impact analytics, and local Docker Compose) are completed. Phase 7 (Terraform infrastructure) and Phase 8 (Ansible host configuration) are completed as described below. Phase 9 is deployed and responding on EC2, with user-supplied terminal evidence for healthy containers, database connectivity, backups, SSH, and HTTPS by Elastic IP. Production readiness is still incomplete: a real DNS name, SMTP verification, admin bootstrap, role workflows, secret rotation review, and further operational checks remain. Phase 10 CI validation and ECR publishing are reported successful. Automated EC2 deployment, Phase 11 monitoring, and Phase 12 final integration evidence/report remain pending.
 
 ### Phase 7 — Terraform AWS infrastructure
 
@@ -188,7 +187,7 @@ The transcript confirms the deployment was live and returned HTTP 200 over HTTPS
 
 - The reported deployed release is `p9-20261124-222955`; its exact image refs and digests are recorded above. For a future release, build with `docker buildx build --platform linux/amd64 --load -f frontend/Dockerfile.prod -t <registry>/foodloop-frontend:<unique-tag> .` and `docker buildx build --platform linux/amd64 --load -f backend/Dockerfile -t <registry>/foodloop-backend:<same-tag> .`, from repository root. Push explicit new tags to immutable ECR repositories; do not reuse a tag.
 - On EC2, `aws ecr get-login-password --region ap-south-1 | docker login --username AWS --password-stdin "$REGISTRY"` uses the attached `foodloop-ec2-role` instance profile. Do not copy local credentials. The Terraform role has ECR auth and pull permissions; local image push requires ECR upload/put-image permissions.
-- Required runtime settings are `ECR_REGISTRY`/`IMAGE_TAG` (image selection), `FOODLOOP_DOMAIN`/`CORS_ORIGIN` (HTTPS host and browser origin), `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` (database), `JWT_SECRET`/`JWT_EXPIRES_IN` (server-side tokens), `SMTP_HOST`/`SMTP_PORT`/`SMTP_SECURE`/`SMTP_USER`/`SMTP_PASSWORD`/`SMTP_FROM`/`SMTP_MESSAGE_DOMAIN` (worker mail), `NOTIFICATION_POLL_MS`/`NOTIFICATION_MAX_ATTEMPTS`/`NOTIFICATION_RETRY_BASE_MS` (worker retry), `NOTIFICATION_ENCRYPTION_KEY` (OTP email payload encryption), and optional `ADMIN_NOTIFICATION_EMAIL`. The one-time seed separately uses `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_FULL_NAME`, and `ADMIN_PHONE`.
+- Required runtime settings are `ECR_REGISTRY`/`IMAGE_TAG` (image selection), `FOODLOOP_DOMAIN`/`CORS_ORIGIN` (HTTPS host and browser origin), `POSTGRES_DB`/`POSTGRES_USER`/`POSTGRES_PASSWORD` (database), `JWT_SECRET`/`JWT_EXPIRES_IN` (server-side tokens), `SMTP_HOST`/`SMTP_PORT`/`SMTP_SECURE`/`SMTP_USER`/`SMTP_PASSWORD`/`SMTP_FROM`/`SMTP_MESSAGE_DOMAIN` (worker mail), `NOTIFICATION_POLL_MS`/`NOTIFICATION_MAX_ATTEMPTS`/`NOTIFICATION_RETRY_BASE_MS` (worker retry), and optional `ADMIN_NOTIFICATION_EMAIL`. The one-time seed separately uses `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_FULL_NAME`, and `ADMIN_PHONE`.
 - Compose sets `NODE_ENV=production` and `PORT=4000` and constructs `DATABASE_URL` from `POSTGRES_*`; optional backend `DB_POOL_MAX` keeps its default of 10. `SMTP_TEST_TRANSPORT` is test-only and is not passed in production.
 - Initial admin creation uses the existing `npm run db:seed-admin` script once after migrations and backend health. The `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_FULL_NAME`, and `ADMIN_PHONE` values are read interactively, passed only to that one-off process, then unset; they are not part of `.env.production`. The script bcrypt-hashes the password and will not promote a non-admin account.
 - `infra/terraform/security.tf` permits inbound public TCP 80/443 and restricts SSH TCP 22 to the configured admin `/32`; it has no API or PostgreSQL ingress. Elastic IP `3.6.159.143` was associated with this instance. Elastic IPs remain stable through ordinary stop/start while retained and associated, but a stopped instance cannot serve the site and AWS may charge for the Elastic IP while stopped. Ansible prepares `/opt/foodloop/{config,backups,logs}` with `ec2-user:docker`, mode `0750`; it does not install AWS CLI v2.
@@ -221,7 +220,7 @@ Run end-to-end integration checks, capture real execution evidence, document res
 3. Create a donation with valid preparation, storage, quantity, pickup location, and deadline details.
 4. Review incoming NGO reservation requests; accept or reject them.
 5. If volunteer help is needed, follow the assignment workflow when the reservation is accepted.
-6. Issue a pickup OTP through the authorized flow; the volunteer verifies it at collection.
+6. The assigned volunteer records pickup from the task page after collecting the food.
 7. Follow the delivery flow and receive completion updates.
 
 ### NGO / recipient
@@ -231,14 +230,14 @@ Run end-to-end integration checks, capture real execution evidence, document res
 3. Browse eligible local donations and submit a quantity request/message.
 4. Track pending/accepted/rejected/cancelled/picked-up/delivered reservation status.
 5. After the donor accepts, request volunteer assistance if needed.
-6. Issue a delivery OTP when appropriate; the assigned volunteer verifies it at handoff.
+6. The assigned volunteer records delivery from the task page after handing over the food.
 
 ### Volunteer
 
 1. Register with a service location.
 2. Set profile locality and availability.
 3. Review eligible open tasks and accept or decline an offer.
-4. Verify pickup and delivery using the OTPs supplied through the configured flow.
+4. Record pickup and delivery from the assigned task page as each handoff is completed.
 5. Review active, completed, and historical tasks.
 
 ### Admin
@@ -275,7 +274,7 @@ All role dashboards require a valid login and enforce the matching role. `/dashb
 | `/dashboard/volunteer/profile`                   | Volunteer | Location and availability                                       |
 | `/dashboard/volunteer/available`                 | Volunteer | Available assignments                                           |
 | `/dashboard/volunteer/tasks`                     | Volunteer | Active assignments                                              |
-| `/dashboard/volunteer/tasks/:id`                 | Volunteer | Assignment detail and OTP verification                          |
+| `/dashboard/volunteer/tasks/:id`                 | Volunteer | Assignment detail and pickup/delivery milestone actions         |
 | `/dashboard/volunteer/completed`                 | Volunteer | Completed work                                                  |
 | `/dashboard/volunteer/history`                   | Volunteer | Task history                                                    |
 | `/dashboard/volunteer/notifications`             | Volunteer | Notifications                                                   |
@@ -342,7 +341,7 @@ Registration and admin bootstrap require at least 6 characters, with no characte
 
 List routes accept pagination and relevant filters such as status, search, category, and location. Request schemas enforce bounded page sizes and field values.
 
-### Volunteers, assignments, and OTPs
+### Volunteers and assignments
 
 | Method | Path                                            | Access                    | Purpose                                    |
 | ------ | ----------------------------------------------- | ------------------------- | ------------------------------------------ |
@@ -356,14 +355,10 @@ List routes accept pagination and relevant filters such as status, search, categ
 | POST   | `/api/v1/assignments/:id/accept`                | Eligible volunteer        | Accept offer                               |
 | POST   | `/api/v1/assignments/:id/reject`                | Eligible volunteer        | Decline offer                              |
 | POST   | `/api/v1/assignments/:id/cancel`                | Authorized workflow party | Cancel assignment                          |
-| POST   | `/api/v1/assignments/:id/pickup-otp/dev-code`   | Donor; development only   | Retrieve development code                  |
-| POST   | `/api/v1/assignments/:id/delivery-otp/dev-code` | NGO; development only     | Retrieve development code                  |
-| POST   | `/api/v1/assignments/:id/pickup-otp/issue`      | Donor                     | Queue pickup OTP email                     |
-| POST   | `/api/v1/assignments/:id/delivery-otp/issue`    | NGO                       | Queue delivery OTP email                   |
-| POST   | `/api/v1/assignments/:id/pickup-otp/verify`     | Assigned volunteer        | Verify pickup code                         |
-| POST   | `/api/v1/assignments/:id/delivery-otp/verify`   | Assigned volunteer        | Verify delivery code                       |
+| POST   | `/api/v1/assignments/:id/pickup`                | Assigned volunteer        | Record pickup and update reservation state |
+| POST   | `/api/v1/assignments/:id/delivery`              | Assigned volunteer        | Record delivery and delivered quantity     |
 
-OTP issue/verification endpoints are rate-limited. Codes expire after the configured workflow expiry and have bounded verification attempts. Production email depends on both SMTP and the encryption key being configured.
+Pickup and delivery actions accept no code or request body. The API checks that the signed-in volunteer owns the assignment and that the assignment/reservation are at the expected prior state. Each action records its timestamp and updates all related records in one transaction.
 
 ### Notifications, SSE, analytics, and monitoring
 
@@ -378,9 +373,9 @@ OTP issue/verification endpoints are rate-limited. Codes expire after the config
 | GET    | `/api/v1/analytics/donations/monthly`  | Admin              | Recent monthly donations and unit-grouped quantities           |
 | GET    | `/api/v1/analytics/donations/locality` | Admin              | Donation totals by locality and unit                           |
 | GET    | `/api/v1/analytics/reservations`       | Admin              | Reservation counts by status                                   |
-| GET    | `/api/v1/analytics/delivery`           | Admin              | OTP-verified pickup/delivery completion rates                  |
+| GET    | `/api/v1/analytics/delivery`           | Admin              | Pickup/delivery completion rates                                |
 | GET    | `/api/v1/admin/notifications/stats`    | Admin              | Queue counts, worker heartbeat, recent event aggregates        |
-| GET    | `/api/v1/admin/notifications`          | Admin              | Paginated/filterable queue records; no body or OTP exposure    |
+| GET    | `/api/v1/admin/notifications`          | Admin              | Paginated/filterable email queue records                       |
 
 ## 7. Database schema and migrations
 
@@ -392,10 +387,11 @@ The migration runner processes numbered SQL files in order and records them in `
 | `002_organization_verification.sql`         | Reviewer, review timestamp, and note fields on organizations                                                                         |
 | `003_required_phone_identity.sql`           | E.164 phone identity and unique indexes while retaining legacy phone compatibility                                                   |
 | `004_donation_reservations_workflow.sql`    | Donation storage/location workflow fields, quantity accounting, expanded statuses/categories/units, reservation metadata and indexes |
-| `005_volunteer_assignment_verification.sql` | Volunteer profile metadata, assignment states/OTP attempts and expiries, assignment rejection records, delivered quantity field      |
+| `005_volunteer_assignment_verification.sql` | Volunteer profile metadata, assignment states, assignment rejection records, delivered quantity field                                |
 | `006_backfill_verified_deliveries.sql`      | Reconciles legacy verified deliveries and backfills delivered quantities                                                             |
 | `007_notifications_events_worker.sql`       | Extends email queue; creates in-app notifications, durable user events, worker state; adds business notification triggers            |
 | `008_admin_business_events.sql`             | Adds administrator business activity, assignment-decline events, and worker operational events                                       |
+| `009_assignment_milestones.sql`              | Removes code-based handoff data and stores pickup/delivery milestone timestamps                                                     |
 
 Core tables:
 
@@ -407,9 +403,9 @@ Core tables:
 | `donations`                 | Donor organization, food/category, total/reserved/remaining/delivered quantity, unit, preparation/storage, pickup location, deadline, status |
 | `reservations`              | Donation, recipient organization, quantity, status, optional message/reason, timestamps                                                      |
 | `volunteer_profiles`        | Volunteer’s city/locality/pincode and availability                                                                                           |
-| `reservation_assignments`   | Reservation, assigned volunteer, state, offer/accept timestamps, hashed OTP values/expiry/attempt counts, verification timestamps            |
+| `reservation_assignments`   | Reservation, assigned volunteer, state, offer/accept timestamps, pickup and delivery timestamps                                          |
 | `assignment_rejections`     | Volunteer-specific rejection history for an assignment                                                                                       |
-| `notification_queue`        | Recipient email, subject/body, event type, status/attempts/retry timestamps, optional encrypted payload, idempotency key                     |
+| `notification_queue`        | Recipient email, subject/body, event type, status/attempts/retry timestamps, idempotency key                                              |
 | `in_app_notifications`      | Recipient, event type, safe title/message/metadata, resource pointer, read timestamp, idempotency key                                        |
 | `user_events`               | Durable recipient-scoped event stream and replay IDs for SSE                                                                                 |
 | `notification_worker_state` | Worker start/heartbeat/stop timestamps, last error and completed job count                                                                   |
@@ -421,10 +417,9 @@ Important status families include organization `pending/verified/rejected`; dona
 
 - Secrets belong in the ignored local `.env` or a secrets manager, never in frontend source, documentation, or committed environment examples.
 - JWT validation, current active-user checks, and role checks are server-side. Organization and resource ownership are checked in API workflows.
-- Passwords use bcrypt; OTP values are not stored plaintext in their verification columns.
-- Production OTP email payloads are authenticated-encrypted with AES-256-GCM. The worker clears protected payload/body after successful delivery or exhausted/expired jobs.
+- Passwords use bcrypt and are never stored as plaintext.
 - Notification history and SSE events are scoped to the authenticated user. Admin operational endpoints require admin role.
-- Inputs have Zod validation, auth/OTP/SSE endpoints have rate limits, Express uses Helmet, JSON request size is bounded, and SQL values are parameterized.
+- Inputs have Zod validation, auth/SSE endpoints have rate limits, Express uses Helmet, JSON request size is bounded, and SQL values are parameterized.
 - Business side effects use transactions. Quantity/assignment concurrency is guarded by database locking and uniqueness constraints.
 - Email sending is at least once. If SMTP accepts a message and the worker crashes before recording success, a retry may send a duplicate; a stable Message-ID helps identify retries but cannot guarantee exactly once delivery.
 - SMTP is optional for the API and in-app notifications. Without valid SMTP, the worker reports an error/offline state and queued jobs remain in PostgreSQL.
@@ -523,11 +518,7 @@ For the current example configuration, `.env.example` and Compose default to dat
 
 ### SMTP worker setup
 
-Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM` in the untracked `.env`. Set `NOTIFICATION_ENCRYPTION_KEY` to base64 encoding of 32 random bytes. Generate a local key with:
-
-```powershell
-node -e "console.log(require('node:crypto').randomBytes(32).toString('base64'))"
-```
+Set `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM` in the untracked `.env` using the values from your mail provider.
 
 Run the worker in a second terminal from the project root:
 
@@ -565,7 +556,7 @@ Expected rollback tests deliberately trigger PostgreSQL check-constraint errors 
 - [Backend application and API registration](backend/src/app.ts)
 - [Authentication validation and registration policy](backend/src/auth/schemas.ts)
 - [Donation and reservation APIs](backend/src/donations/routes.ts)
-- [Volunteer and OTP APIs](backend/src/assignments/routes.ts)
+- [Volunteer assignment APIs](backend/src/assignments/routes.ts)
 - [Notification, SSE, analytics, and monitoring APIs](backend/src/notifications/routes.ts)
 - [Email worker process](backend/src/notifications/worker.ts)
 - [Email queue processing/retry logic](backend/src/notifications/workerCore.ts)

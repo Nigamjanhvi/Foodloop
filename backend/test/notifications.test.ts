@@ -88,33 +88,12 @@ test('SSE authenticates users, streams only their events, and replays after Last
   const denied=await fetch(`${origin}/api/v1/events/stream`);assert.equal(denied.status,401);
 });
 
-test('production OTP issue endpoints queue encrypted email and return no plaintext code',async()=>{
-  const signup=await request(app).post('/api/v1/auth/register').send({fullName:'Phase Five Volunteer',email:'phase5-volunteer@example.test',phone:'+911555555551',password,role:'volunteer',volunteerLocation:{city:'Phagwara',locality:'Central',pincode:'144401'}});
-  assert.equal(signup.status,201,JSON.stringify(signup.body));const volunteerToken=signup.body.data.token as string;
-  const accepted=await pool.query("SELECT id FROM reservations WHERE status='accepted' ORDER BY created_at LIMIT 1");assert.ok(accepted.rowCount);
-  const assignment=await request(app).post(`/api/v1/reservations/${accepted.rows[0].id}/assignments`).set(auth(ngoToken)).send({});assert.equal(assignment.status,201,JSON.stringify(assignment.body));const assignmentId=assignment.body.data.assignment.id as string;
-  const volunteerAccepted=await request(app).post(`/api/v1/assignments/${assignmentId}/accept`).set(auth(volunteerToken)).send({});assert.equal(volunteerAccepted.status,200,JSON.stringify(volunteerAccepted.body));
-  const encryptionKey=randomBytes(32).toString('base64');process.env.NOTIFICATION_ENCRYPTION_KEY=encryptionKey;
-  await pool.query("UPDATE notification_queue SET status='sent',processed_at=NOW(),updated_at=NOW() WHERE status IN ('pending','failed')");
-  const pickup=await request(app).post(`/api/v1/assignments/${assignmentId}/pickup-otp/issue`).set(auth(donorToken)).send({});assert.equal(pickup.status,200,JSON.stringify(pickup.body));assert.equal(pickup.body.data.code,undefined);
-  const queued=await pool.query("SELECT body,delivery_payload FROM notification_queue WHERE event_type='otp.pickup' ORDER BY created_at DESC LIMIT 1");assert.ok(queued.rowCount);assert.equal(queued.rows[0].body,'');
-  const sent:{text?:string;subject?:string}[]=[];const transport={sendMail:async(message:{text?:string;subject?:string})=>{sent.push(message);return {messageId:'test'};}} as unknown as Transporter;
-  await pool.query("INSERT INTO notification_worker_state(worker_id,started_at,heartbeat_at,jobs_processed) VALUES('phase5-test-worker',NOW(),NOW(),0) ON CONFLICT(worker_id) DO UPDATE SET heartbeat_at=NOW(),stopped_at=NULL");
-  const workerOptions={maxAttempts:3,baseRetryMs:500,encryptionKey,from:'FoodLoop <test@example.test>',messageDomain:'test.local'};
-  assert.equal(await processNextNotification(pool,transport,'phase5-test-worker',workerOptions),true);assert.match(sent[0].text??'',/\b\d{6}\b/);
-  const pickupCode=(sent[0].text??'').match(/\b(\d{6})\b/)![1];const pickupVerified=await request(app).post(`/api/v1/assignments/${assignmentId}/pickup-otp/verify`).set(auth(volunteerToken)).send({code:pickupCode});assert.equal(pickupVerified.status,200,JSON.stringify(pickupVerified.body));
-  await pool.query("UPDATE notification_queue SET status='sent',processed_at=NOW(),updated_at=NOW() WHERE status IN ('pending','failed')");
-  const delivery=await request(app).post(`/api/v1/assignments/${assignmentId}/delivery-otp/issue`).set(auth(ngoToken)).send({});assert.equal(delivery.status,200,JSON.stringify(delivery.body));assert.equal(delivery.body.data.code,undefined);
-  await processNextNotification(pool,transport,'phase5-test-worker',workerOptions);assert.match(sent[1].text??'',/\b\d{6}\b/);
-  const deliveryCode=(sent[1].text??'').match(/\b(\d{6})\b/)![1];const delivered=await request(app).post(`/api/v1/assignments/${assignmentId}/delivery-otp/verify`).set(auth(volunteerToken)).send({code:deliveryCode});assert.equal(delivered.status,200,JSON.stringify(delivered.body));
-});
-
 test('notification worker retries SMTP errors, honors limits, and claims queue records once',async()=>{
   await pool.query("UPDATE notification_queue SET status='sent',processed_at=NOW(),updated_at=NOW() WHERE status IN ('pending','failed')");
   await pool.query("INSERT INTO notification_worker_state(worker_id,started_at,heartbeat_at,jobs_processed) VALUES('phase5-worker-concurrency',NOW(),NOW(),0) ON CONFLICT(worker_id) DO UPDATE SET heartbeat_at=NOW(),stopped_at=NULL");
   const insert=async(subject:string,maxAttempts=2)=>{const result=await pool.query(`INSERT INTO notification_queue(recipient_email,event_type,subject,body,status,attempts,max_attempts,next_attempt_at,updated_at,idempotency_key)
     VALUES('test@example.test','test.notification',$1,'worker test','pending',0,$2,NOW(),NOW(),$3) RETURNING id`,[subject,maxAttempts,randomBytes(10).toString('hex')]);return result.rows[0].id as string;};
-  const options={maxAttempts:2,baseRetryMs:500,encryptionKey:'',from:'FoodLoop <test@example.test>',messageDomain:'test.local'};
+  const options={maxAttempts:2,baseRetryMs:500,from:'FoodLoop <test@example.test>',messageDomain:'test.local'};
   const retryId=await insert('retry test');let shouldFail=true;const flaky={sendMail:async()=>{if(shouldFail)throw new Error('Temporary SMTP failure');return {messageId:'ok'};}} as unknown as Transporter;
   assert.equal(await processNextNotification(pool,flaky,'phase5-worker-concurrency',options),true);let retry=await pool.query('SELECT status,attempts FROM notification_queue WHERE id=$1',[retryId]);assert.equal(retry.rows[0].status,'pending');assert.equal(Number(retry.rows[0].attempts),1);
   await pool.query('UPDATE notification_queue SET next_attempt_at=NOW() WHERE id=$1',[retryId]);shouldFail=false;assert.equal(await processNextNotification(pool,flaky,'phase5-worker-concurrency',options),true);retry=await pool.query('SELECT status,attempts FROM notification_queue WHERE id=$1',[retryId]);assert.equal(retry.rows[0].status,'sent');assert.equal(Number(retry.rows[0].attempts),2);
@@ -124,5 +103,5 @@ test('notification worker retries SMTP errors, honors limits, and claims queue r
   const failedId=await insert('exhausted test',1);const broken={sendMail:async()=>{throw new Error('Permanent SMTP failure');}} as unknown as Transporter;
   await processNextNotification(pool,broken,'phase5-worker-concurrency',{...options,maxAttempts:1});const failed=await pool.query('SELECT status,attempts,last_error FROM notification_queue WHERE id=$1',[failedId]);assert.equal(failed.rows[0].status,'failed');assert.equal(Number(failed.rows[0].attempts),1);assert.equal(failed.rows[0].last_error,'Permanent SMTP failure');
   const abandonedId=await insert('abandoned test',1);await pool.query("UPDATE notification_queue SET status='processing',attempts=1,updated_at=NOW()-INTERVAL '6 minutes' WHERE id=$1",[abandonedId]);
-  assert.equal(await claimNotification(pool,2),null);const abandoned=await pool.query('SELECT status,delivery_payload FROM notification_queue WHERE id=$1',[abandonedId]);assert.equal(abandoned.rows[0].status,'failed');
+  assert.equal(await claimNotification(pool,2),null);const abandoned=await pool.query('SELECT status FROM notification_queue WHERE id=$1',[abandonedId]);assert.equal(abandoned.rows[0].status,'failed');
 });

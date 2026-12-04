@@ -93,9 +93,9 @@ export function createPhase5Router(pool: Pool, jwtSecret: string, hub: EventHub)
         (SELECT count(DISTINCT u.id)::int FROM users u JOIN organizations o ON o.owner_user_id=u.id WHERE u.role='donor' AND u.is_active) AS active_donors,
         (SELECT count(*)::int FROM organizations WHERE organization_type='recipient' AND verification_status='verified') AS verified_ngos,
         (SELECT count(*)::int FROM users u JOIN volunteer_profiles p ON p.user_id=u.id WHERE u.role='volunteer' AND u.is_active AND p.is_available) AS active_volunteers,
-        (SELECT count(*) FILTER(WHERE a.pickup_verified_at IS NOT NULL)::int FROM reservation_assignments a WHERE a.status IN ('picked_up','delivered')) AS pickup_completed,
+        (SELECT count(*) FILTER(WHERE a.picked_up_at IS NOT NULL)::int FROM reservation_assignments a WHERE a.status IN ('picked_up','delivered')) AS pickup_completed,
         (SELECT count(*)::int FROM reservation_assignments WHERE status IN ('accepted','picked_up','delivered')) AS pickup_eligible,
-        (SELECT count(*) FILTER(WHERE delivery_verified_at IS NOT NULL)::int FROM reservation_assignments WHERE status IN ('delivered')) AS delivery_completed,
+        (SELECT count(*) FILTER(WHERE delivered_at IS NOT NULL)::int FROM reservation_assignments WHERE status IN ('delivered')) AS delivery_completed,
         (SELECT count(*)::int FROM reservation_assignments WHERE status IN ('picked_up','delivered')) AS delivery_eligible`);
       response.json({data:{overview:result.rows[0]}});
     }catch(error){next(error);}
@@ -126,12 +126,12 @@ export function createPhase5Router(pool: Pool, jwtSecret: string, hub: EventHub)
   });
   router.get('/analytics/delivery',requireRoles('admin'),async(_request,response,next)=>{
     try { const result=await pool.query(`SELECT count(*)::int AS assignments,
-      count(*) FILTER(WHERE pickup_verified_at IS NOT NULL)::int AS pickups_verified,
-      count(*) FILTER(WHERE delivery_verified_at IS NOT NULL)::int AS deliveries_verified,
+      count(*) FILTER(WHERE picked_up_at IS NOT NULL)::int AS pickups_confirmed,
+      count(*) FILTER(WHERE delivered_at IS NOT NULL)::int AS deliveries_confirmed,
       CASE WHEN count(*) FILTER(WHERE status IN ('accepted','picked_up','delivered'))=0 THEN 0
-        ELSE round(100.0*count(*) FILTER(WHERE pickup_verified_at IS NOT NULL)/count(*) FILTER(WHERE status IN ('accepted','picked_up','delivered')),2) END AS pickup_completion_rate,
+        ELSE round(100.0*count(*) FILTER(WHERE picked_up_at IS NOT NULL)/count(*) FILTER(WHERE status IN ('accepted','picked_up','delivered')),2) END AS pickup_completion_rate,
       CASE WHEN count(*) FILTER(WHERE status IN ('picked_up','delivered'))=0 THEN 0
-        ELSE round(100.0*count(*) FILTER(WHERE delivery_verified_at IS NOT NULL)/count(*) FILTER(WHERE status IN ('picked_up','delivered')),2) END AS delivery_completion_rate
+        ELSE round(100.0*count(*) FILTER(WHERE delivered_at IS NOT NULL)/count(*) FILTER(WHERE status IN ('picked_up','delivered')),2) END AS delivery_completion_rate
       FROM reservation_assignments`);response.json({data:{delivery:result.rows[0]}}); }
     catch(error){next(error);}
   });
